@@ -252,6 +252,33 @@ Fluxo: `agenteassume.com.br` → botão Entrar → `app.agenteassume.com.br/entr
 | `CLINICA_EXPERIMENTAR_LIMITE` | Mensagens por dia na aba Experimentar do painel (padrão 60; o admin muda por clínica) |
 | `ZAPI_PARTNER_TOKEN` | Token de parceiro (integrador) da Z-API. Com ele, a instância da clínica é criada e assinada sozinha depois do pagamento. Usa o `ZAPI_CLIENT_TOKEN` da conta. |
 
+### Do WhatsApp até conectar (entrar com código, Pix/cartão, Evolution)
+
+1. **Conversa no WhatsApp** com o número de vendas. No prompt do agente, `[LINK_CONTRATAR]` vira
+   `{APP_URL}/entrar?tel=<número do lead>` (`APP_URL`, se vazio, usa `BASE_URL`).
+2. **Entrar com código:** em `/entrar` a pessoa digita o celular e recebe um código de 6 números pelo número de vendas.
+   Só recebe código quem já conversou com a gente (`historico:<tel>`) ou já tem conta. Se não tem conta, ela nasce
+   com o que a captação guardou (nome da clínica, cidade, endereço, horário) e abre `/primeiro-acesso` para conferir.
+   Contas antigas de e-mail também entram pelo WhatsApp de avisos da clínica.
+3. **Pagar com Pix ou cartão** (`/assinar` → `/pagar`, Checkout Pro, sem boleto). Cada pagamento aprovado libera
+   N dias (padrão 30). O primeiro pode ter taxa de instalação. O aviso do Mercado Pago (`/webhook/mercadopago`) ou a
+   volta do pagamento liberam sozinhos. A assinatura com débito automático continua como opção quando não há instalação.
+4. **Ao pagar:** cria a instância `aga-<slug>` na Evolution com o webhook da clínica, marca o funil como "Pagou" e manda
+   pelo WhatsApp o link para conectar.
+5. **Conectar** em `/painel/whatsapp`: **pelo celular** (código de 8 caracteres digitado em Dispositivos conectados →
+   Conectar com número de telefone) ou **com QR Code**. A página percebe sozinha quando conectou.
+
+Medição: `/admin/clinicas` mostra quantas clínicas entraram pelo WhatsApp, pagaram e conectaram.
+
+| Variável | Para quê |
+|----------|----------|
+| `EVOLUTION_URL`, `EVOLUTION_API_KEY` | Servidor da Evolution (o mesmo do número de vendas). Com elas, o número de quem paga nasce na Evolution |
+| `CLINICA_PROVEDOR` | `evolution` ou `zapi` para forçar onde criar o número (padrão: Evolution se configurada) |
+| `WHATSAPP_VENDAS` | Número de vendas para o link "Chamar no WhatsApp" (padrão 5551992687358) |
+| `APP_URL` | Endereço do painel para o `[LINK_CONTRATAR]` (ex.: https://app.agenteassume.com.br) |
+
+O valor (mensalidade), a instalação e os dias por pagamento ficam em `/admin/clinicas` (card Plano).
+
 O valor da mensalidade fica em `/admin/clinicas` (card Plano). No Mercado Pago, aponte o webhook de **Assinaturas** para `https://app.agenteassume.com.br/webhook/mercadopago`; mesmo sem ele, o painel confere a assinatura na volta do pagamento e a cada 12 horas.
 
 ---

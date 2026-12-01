@@ -152,13 +152,14 @@ def _jid_para_numero(key: dict, data: dict) -> str:
     return jid.split("@")[0].split(":")[0]
 
 
-async def _evo_midia_base64(data: dict, msg: dict) -> str:
+async def _evo_midia_base64(data: dict, msg: dict, instancia: str = "") -> str:
     """Base64 da midia: vem no webhook se WEBHOOK_BASE64=true na Evolution; senao, pedimos para ela."""
     if msg.get("base64"):
         return msg["base64"]
     if data.get("base64"):
         return data["base64"]
     base, chave, inst = _evo_conf()
+    inst = instancia or inst     # instancia de uma clinica vem no proprio aviso
     if not (base and chave and inst):
         return ""
     try:
@@ -202,11 +203,11 @@ async def evolution_para_zapi(dados: dict, com_midia: bool = True) -> dict | Non
     if not com_midia:
         return saida
     if msg.get("audioMessage"):
-        saida["audio"] = {"base64": await _evo_midia_base64(data, msg),
+        saida["audio"] = {"base64": await _evo_midia_base64(data, msg, str(dados.get("instance") or "")),
                           "mimeType": msg["audioMessage"].get("mimetype", "audio/ogg")}
     doc = msg.get("documentMessage") or ((msg.get("documentWithCaptionMessage") or {}).get("message") or {}).get("documentMessage")
     if doc:
-        saida["document"] = {"base64": await _evo_midia_base64(data, msg), "fileName": doc.get("fileName", ""),
+        saida["document"] = {"base64": await _evo_midia_base64(data, msg, str(dados.get("instance") or "")), "fileName": doc.get("fileName", ""),
                              "mimeType": doc.get("mimetype", "")}
     return saida
 

@@ -1,0 +1,294 @@
+"""Fluxo do cliente: conversou no WhatsApp -> entra com codigo no WhatsApp -> paga (Pix/cartao) -> numero na Evolution -> conecta.
+
+Nada sai para fora: WhatsApp, Mercado Pago e Evolution sao de mentira.
+"""
+import json
+import sys
+import types
+from datetime import datetime, timezone
+from urllib.parse import unquote
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import clinicas as CL
+
+TEL = "5551988887777"
+
+
+class Fora:
+    """Registra tudo que iria para fora."""
+    def __init__(self):
+        self.whats = []          # (tel, texto) pelo numero de vendas
+        self.avisos = []
+        self.mp = []             # (metodo, caminho, corpo)
+        self.evo = []            # (metodo, caminho, corpo)
+        self.pagamentos = {}     # id -> resposta do GET /v1/payments/{id}
+        self.funil = []
+        self.estado_evo = "close"
+
+
+@pytest.fixture
+def fora(monkeypatch):
+    f = Fora()
+
+    async def whats(tel, texto):
+        f.whats.append((tel, texto))
+        return True
+
+    async def aviso(texto, assunto=""):
+        f.avisos.append(texto)
+
+    async def mp(metodo, caminho, corpo=None):
+        f.mp.append((metodo, caminho, corpo))
+        if caminho == "/checkout/preferences":
+            return 201, {"id": "pref1", "init_point": "https://mp.exemplo/pagar"}
+        if caminho.startswith("/v1/payments/"):
+            pid = caminho.rsplit("/", 1)[1]
+            return (200, f.pagamentos[pid]) if pid in f.pagamentos else (404, {})
+        return 404, {}
+
+    async def evo(metodo, caminho, corpo=None, timeout=20):
+        f.evo.append((metodo, caminho, corpo))
+        if caminho.startswith("/instance/connectionState/"):
+            return 200, {"instance": {"state": f.estado_evo}}
+        if caminho.startswith("/instance/connect/"):
+            return 200, ({"pairingCode": "WZYEH1YY", "base64": "data:image/png;base64,AAA"} if "number=" in caminho
+                         else {"base64": "iVBORw0KGgo", "code": "2@abc"})
+        if caminho.startswith("/message/sendText/"):
+            return 201, {"key": {"id": "MSG-DO-ASSISTENTE"}}
+        return 201, {"instance": {"instanceName": "x"}, "hash": "abc"}
+
+    falso_main = types.ModuleType("main")
+    falso_main.obter_funil = lambda tel: {"telefone": tel}
+    falso_main.mudar_status = lambda tel, st, *a, **k: f.funil.append((tel, st))
+    monkeypatch.setitem(sys.modules, "main", falso_main)
+    monkeypatch.setattr(CL, "enviar_whatsapp_vendas", whats)
+    monkeypatch.setattr(CL, "avisar_equipe_aga", aviso)
+    monkeypatch.setattr(CL, "mp", mp)
+    monkeypatch.setattr(CL, "_evo", evo)
+    monkeypatch.setattr(CL, "MP_TOKEN", "APP_USR-teste")
+    monkeypatch.setenv("EVOLUTION_URL", "https://evo.exemplo")
+    monkeypatch.setenv("EVOLUTION_API_KEY", "chave")
+    monkeypatch.delenv("CLINICA_PROVEDOR", raising=False)
+    CL.R.set("cl:plano", json.dumps({"nome": "a gente assume", "valor": "497", "instalacao": "300", "dias": "30"}))
+    return f
+
+
+@pytest.fixture
+def cliente(fora):
+    app = FastAPI()
+    app.include_router(CL.router)
+    return TestClient(app, base_url="https://testserver", follow_redirects=False)
+
+
+def lead_que_conversou(r, tel=TEL):
+    r.set(f"historico:{tel}", json.dumps([{"role": "user", "content": "oi"}]))
+    r.set(f"lead_info:{tel}", json.dumps({"telefone": tel, "nome": "Clínica Sorriso Feliz", "cidade": "Campinas",
+                                          "endereco": "Rua A, 10", "horario": "Seg a sex 8h-18h"}))
+
+
+def codigo_enviado(fora) -> str:
+    return CL.re.search(r"\b(\d{6})\b", fora.whats[-1][1]).group(1)
+
+
+def entrar(cliente, fora, tel="(51) 98888-7777"):
+    r1 = cliente.post("/entrar/whatsapp", data={"tel": tel})
+    assert r1.status_code == 303 and r1.headers["location"].startswith("/entrar/codigo?t=")
+    t = r1.headers["location"].split("t=")[1]
+    return cliente.post("/entrar/codigo", data={"t": t, "codigo": codigo_enviado(fora)})
+
+
+# ---------- entrar com o codigo no WhatsApp ----------
+def test_numero_que_nunca_conversou_nao_recebe_codigo(cliente, fora):
+    r = cliente.post("/entrar/whatsapp", data={"tel": "(51) 97777-6666"})
+    assert r.headers["location"] == "/entrar/primeiro?tel=5551977776666"
+    assert fora.whats == []
+    assert "Chamar no WhatsApp" in cliente.get(r.headers["location"]).text
+
+
+def test_numero_invalido(cliente, fora):
+    r = cliente.post("/entrar/whatsapp", data={"tel": "1234"})
+    assert "erro=" in r.headers["location"] and fora.whats == []
+
+
+def test_lead_entra_e_a_conta_nasce_com_o_que_ele_contou(cliente, fora, ambiente):
+    lead_que_conversou(ambiente)
+    r = entrar(cliente, fora)
+    assert fora.whats[0][0] == TEL and "vale por 10 minutos" in fora.whats[0][1]
+    assert r.headers["location"] == "/primeiro-acesso"
+    u = CL.usuario_por_tel(TEL)
+    c = CL.obter_clinica(u["slug"])
+    assert c["nome"] == "Clínica Sorriso Feliz" and c["situacao"] == "pendente" and c["lead"]["cidade"] == "Campinas"
+    assert CL.obter_conf(u["slug"])["endereco"] == "Rua A, 10"
+    assert "entrou" in c["etapas"]
+    pag = cliente.get("/primeiro-acesso")
+    assert "Campinas" in pag.text and "Clínica Sorriso Feliz" in pag.text
+    r2 = cliente.post("/primeiro-acesso", data={"clinica": "Sorriso Feliz", "nome": "Dra. Bia", "email": "bia@x.com"})
+    assert r2.headers["location"] == "/assinar"
+    assert CL.obter_clinica(u["slug"])["nome"] == "Sorriso Feliz"
+    # na segunda vez entra direto no painel, na mesma conta
+    cliente.cookies.clear()
+    assert entrar(cliente, fora).headers["location"] == "/painel"
+    assert len(CL.listar_clinicas()) == 1
+
+
+def test_numero_sem_o_9_acha_a_mesma_conta(cliente, fora, ambiente):
+    ambiente.set("historico:555188887777", "[]")     # o WhatsApp guardou sem o 9
+    entrar(cliente, fora, "51 8888-7777")
+    assert fora.whats[0][0] == TEL
+    assert CL.usuario_por_tel("555188887777")["email"] == f"tel:{TEL}"
+
+
+def test_codigo_errado_e_limite_de_tentativas(cliente, fora, ambiente):
+    lead_que_conversou(ambiente)
+    t = cliente.post("/entrar/whatsapp", data={"tel": TEL}).headers["location"].split("t=")[1]
+    certo = codigo_enviado(fora)
+    errado = "000000" if certo != "000000" else "111111"
+    for _ in range(CL.CODIGO_TENTATIVAS):
+        r = cliente.post("/entrar/codigo", data={"t": t, "codigo": errado})
+        assert "Código errado" in unquote(r.headers["location"])
+    r = cliente.post("/entrar/codigo", data={"t": t, "codigo": certo})
+    assert r.headers["location"].startswith("/entrar?erro=")     # bloqueou: precisa pedir outro
+    assert CL.usuario_por_tel(TEL) is None
+
+
+def test_conta_antiga_de_email_entra_pelo_whatsapp_de_avisos(cliente, fora):
+    CL.salvar_clinica({"slug": "antiga", "nome": "Antiga", "situacao": "ativa", "recepcao_tel": "51988887777",
+                       "webhook_chave": "k"})
+    CL.salvar_usuario({"email": "dona@antiga.com", "nome": "Dona", "slug": "antiga", "hash": CL.hash_senha("12345678")})
+    r = entrar(cliente, fora)
+    assert r.headers["location"] == "/painel"
+    assert CL.usuario_por_tel(TEL)["email"] == "dona@antiga.com"
+
+
+def test_muitos_codigos_pedidos(cliente, fora, ambiente):
+    lead_que_conversou(ambiente)
+    for _ in range(3):
+        cliente.post("/entrar/whatsapp", data={"tel": TEL})
+    r = cliente.post("/entrar/whatsapp", data={"tel": TEL})
+    assert "Muitos" in unquote(r.headers["location"]) and len(fora.whats) == 3
+
+
+# ---------- pagar com Pix ou cartao ----------
+def pagamento(fora, pid, slug, status="approved", valor=797.0):
+    fora.pagamentos[pid] = {"id": pid, "status": status, "transaction_amount": valor, "payment_type_id": "bank_transfer",
+                            "external_reference": f"aga-pag:{slug}:ab12"}
+
+
+def test_pagar_pix_ativa_cria_evolution_e_manda_link(cliente, fora, ambiente):
+    lead_que_conversou(ambiente)
+    entrar(cliente, fora)
+    slug = CL.usuario_por_tel(TEL)["slug"]
+    tela = cliente.get("/assinar").text
+    assert "Pix ou cartão" in tela and "R$ 300,00 de instalação" in tela and "R$ 797,00" in tela
+    r = cliente.post("/pagar")
+    assert r.headers["location"] == "https://mp.exemplo/pagar"
+    corpo = fora.mp[-1][2]
+    assert corpo["items"][0]["unit_price"] == 797.0
+    assert corpo["payment_methods"]["excluded_payment_types"] == [{"id": "ticket"}]
+    assert corpo["external_reference"].startswith(f"aga-pag:{slug}:")
+
+    pagamento(fora, "999", slug)
+    assert CL.asyncio.run(CL.tratar_webhook_mp("payment", "999")) is True
+    c = CL.obter_clinica(slug)
+    assert CL.situacao(c) == "ativa" and c["instalacao_paga"]
+    assert c["provedor"] == "evolution" and c["evo_instance"] == f"aga-{slug}"
+    criar = [x for x in fora.evo if x[1] == "/instance/create"][0][2]
+    assert criar["webhook"]["url"] == CL.url_webhook(c) and "MESSAGES_UPSERT" in criar["webhook"]["events"]
+    assert (TEL, "pagou") in fora.funil and "pagou" in c["etapas"]
+    assert "/painel/whatsapp" in fora.whats[-1][1]
+    assert any("Clínica nova pagou" in a for a in fora.avisos)
+    fim = datetime.fromisoformat(c["pago_ate"])
+    # o mesmo aviso de novo (ou a volta do pagamento) nao soma outro periodo
+    CL.asyncio.run(CL.tratar_webhook_mp("payment", "999"))
+    r2 = cliente.get("/pagar/retorno?payment_id=999&status=approved")
+    assert r2.headers["location"] == "/painel/whatsapp?pago=1"
+    assert datetime.fromisoformat(CL.obter_clinica(slug)["pago_ate"]) == fim
+    assert len([x for x in fora.evo if x[1] == "/instance/create"]) == 1
+
+
+def test_pix_pendente_e_periodo_que_vence(cliente, fora, ambiente, relogio):
+    lead_que_conversou(ambiente)
+    entrar(cliente, fora)
+    slug = CL.usuario_por_tel(TEL)["slug"]
+    pagamento(fora, "1", slug, status="pending")
+    r = cliente.get("/pagar/retorno?payment_id=1&status=pending")
+    assert r.headers["location"].startswith("/painel?msg=") and CL.situacao(CL.obter_clinica(slug)) == "pendente"
+    pagamento(fora, "1", slug)
+    cliente.get("/pagar/retorno?payment_id=1")
+    assert CL.situacao(CL.obter_clinica(slug)) == "ativa"
+    # perto de vencer: aviso para pagar o proximo, sem instalacao
+    relogio.ajustar(datetime(2026, 12, 20, 13, 0, tzinfo=timezone.utc))     # pagou em 23/11: vale ate 23/12
+    assert "Pagar o próximo" in CL.html_faixa_assinatura(CL.obter_clinica(slug))
+    assert "instalação" not in cliente.get("/assinar").text
+    # venceu: para de responder
+    relogio.ajustar(datetime(2026, 12, 25, 13, 0, tzinfo=timezone.utc))
+    assert CL.situacao(CL.obter_clinica(slug)) == "bloqueada"
+    pagamento(fora, "2", slug, valor=497.0)
+    CL.asyncio.run(CL.tratar_webhook_mp("payment", "2"))
+    c = CL.obter_clinica(slug)
+    assert CL.situacao(c) == "ativa"
+    assert datetime.fromisoformat(c["pago_ate"]) > datetime(2027, 1, 20, tzinfo=timezone.utc)
+
+
+# ---------- conectar: codigo no celular ou QR Code ----------
+def clinica_paga(fora, ambiente):
+    CL.salvar_clinica({"slug": "sf", "nome": "Sorriso", "situacao": "ativa", "recepcao_tel": TEL, "webhook_chave": "k",
+                       "provedor": "evolution", "evo_instance": "aga-sf", "bot_ativo": True})
+    CL.salvar_usuario({"email": f"tel:{TEL}", "nome": "", "slug": "sf", "tel": TEL})
+    CL.ligar_tel_ao_usuario(TEL, f"tel:{TEL}")
+    ambiente.set(f"historico:{TEL}", "[]")
+
+
+def test_conectar_pelo_codigo_e_pelo_qr(cliente, fora, ambiente):
+    clinica_paga(fora, ambiente)
+    entrar(cliente, fora)
+    tela = cliente.get("/painel/whatsapp").text
+    assert "Gerar código" in tela and "(51) 98888-7777" in tela
+    tela = cliente.get("/painel/whatsapp?modo=codigo&numero=51988887777").text
+    assert "WZYE-H1YY" in tela and "Conectar com número de telefone" in tela
+    assert fora.evo[-1][1] == f"/instance/connect/aga-sf?number={TEL}"
+    tela = cliente.get("/painel/whatsapp?modo=qr").text
+    assert 'src="data:image/png;base64,iVBORw0KGgo"' in tela
+    fora.estado_evo = "open"
+    ambiente.delete("cl:sf:zapi_status")       # o aviso de conexao da Evolution limpa esse cache
+    assert cliente.get("/painel/whatsapp/estado").json() == {"estado": "conectado"}
+    assert "está conectado" in cliente.get("/painel/whatsapp").text
+
+
+def evo_msg(texto, de_mim=False, mid="M1"):
+    return {"event": "messages.upsert", "instance": "aga-sf",
+            "data": {"key": {"remoteJid": "5511977776666@s.whatsapp.net", "fromMe": de_mim, "id": mid},
+                     "pushName": "Paciente", "message": {"conversation": texto}}}
+
+
+def test_webhook_evolution_da_clinica(cliente, fora, ambiente, monkeypatch):
+    clinica_paga(fora, ambiente)
+    respondidas = []
+    monkeypatch.setattr(CL, "agendar_resposta", lambda slug, tel: respondidas.append(tel))
+    assert cliente.post("/webhook/clinica/sf/k", json=evo_msg("Oi, tem horário amanhã?")).json() == {"status": "ok"}
+    assert respondidas == ["5511977776666"]
+    # o que o assistente mandou volta como fromMe: nao pausa a conversa
+    CL.asyncio.run(CL.enviar(CL.obter_clinica("sf"), "5511977776666", "Tem sim"))
+    cliente.post("/webhook/clinica/sf/k", json=evo_msg("Tem sim", de_mim=True, mid="MSG-DO-ASSISTENTE"))
+    assert CL.conv("sf", "5511977776666")["estado"] == "assistente"
+    # a recepcao respondeu pelo celular: pausa
+    cliente.post("/webhook/clinica/sf/k", json=evo_msg("Aqui é a Ana", de_mim=True, mid="OUTRA"))
+    assert CL.conv("sf", "5511977776666")["estado"] == "humano"
+    # conectou: marca a etapa uma vez
+    cliente.post("/webhook/clinica/sf/k", json={"event": "connection.update", "instance": "aga-sf", "data": {"state": "open"}})
+    assert "conectou" in CL.obter_clinica("sf")["etapas"]
+    assert ambiente.sismember("cl:etapa:conectou", "sf")
+
+
+def test_clinica_vencida_nao_responde(cliente, fora, ambiente, monkeypatch):
+    clinica_paga(fora, ambiente)
+    c = CL.obter_clinica("sf")
+    c["pago_ate"] = "2026-11-01T00:00:00-03:00"
+    CL.salvar_clinica(c)
+    respondidas = []
+    monkeypatch.setattr(CL, "agendar_resposta", lambda slug, tel: respondidas.append(tel))
+    cliente.post("/webhook/clinica/sf/k", json=evo_msg("Oi"))
+    assert respondidas == []

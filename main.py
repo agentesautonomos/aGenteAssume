@@ -1318,6 +1318,9 @@ async def chamar_claude(telefone: str, mensagem_usuario: str) -> str:
     prompt_base = injetar_arquivos_no_prompt(obter_prompt())
     prompt_base = prompt_base.replace("{STATUS}", status_usuario)
     prompt_base = prompt_base.replace("[LINK_PAGAMENTO]", link_pg)
+    # [LINK_CONTRATAR]: o lead entra no painel com o proprio numero (codigo no WhatsApp), paga e conecta
+    _app = (os.environ.get("APP_URL") or BASE_URL).rstrip("/")
+    prompt_base = prompt_base.replace("[LINK_CONTRATAR]", f"{_app}/entrar?tel={re.sub(r'[^0-9]', '', telefone)}")
 
     # {CONSUMO}: quanto esta conversa ja custou (ate a mensagem anterior)
     tk_user = obter_tokens(telefone)
@@ -2473,6 +2476,7 @@ def editar_prompt_get(admin: str = Depends(verificar_admin), salvo: str = ""):
         <p style="font-size:13px;color:#888;margin-bottom:16px;">
             Use <code>{{STATUS}}</code> para injetar FREEMIUM ou PREMIUM dinamicamente.<br>
             Use <code>[LINK_PAGAMENTO]</code> para injetar o link de assinatura.<br>
+            Use <code>[LINK_CONTRATAR]</code> para o link onde o lead entra com o próprio WhatsApp, paga (Pix ou cartão) e conecta.<br>
             Use <code>{{CONSUMO}}</code> para injetar o custo ja acumulado da conversa do usuario (em R$).
         </p>
         <form method="post" action="/admin/prompt">
