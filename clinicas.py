@@ -243,13 +243,39 @@ def usuario_por_tel(tel: str) -> dict | None:
     if u:
         return u
     for c in listar_clinicas():
-        if c.get("desativada") or tel_br(c.get("recepcao_tel", "")) != tel:
+        if c.get("desativada") or tel_br(c.get("recepcao_tel", "")) != tel or tel in (c.get("tels_desvinculados") or []):
             continue
         us = usuarios_da_clinica(c["slug"])
         if us:
             ligar_tel_ao_usuario(tel, us[0]["email"])
             return us[0]
     return None
+
+
+def tels_da_clinica(slug: str) -> list:
+    """[(tel, usuario)] dos celulares que entram nesta clinica pelo codigo no WhatsApp."""
+    idents = set(R.smembers(K(slug, "usuarios")))
+    out = []
+    for k in R.scan_iter(match="cl:tel_login:*", count=500):
+        ident = R.get(k)
+        if ident in idents:
+            out.append((k.split(":")[-1], ident))
+    return sorted(out)
+
+
+def desvincular_tel(slug: str, tel: str):
+    """Esse celular deixa de entrar nesta clinica (inclusive pelo WhatsApp de avisos)."""
+    tel = tel_br(tel)
+    if not tel:
+        return
+    idents = set(R.smembers(K(slug, "usuarios")))
+    for v in variantes_tel(tel):
+        if R.get(f"cl:tel_login:{v}") in idents:
+            R.delete(f"cl:tel_login:{v}")
+    c = obter_clinica(slug)
+    if c:
+        c["tels_desvinculados"] = sorted(set(c.get("tels_desvinculados") or []) | {tel})
+        salvar_clinica(c)
 
 
 def usuarios_da_clinica(slug: str) -> list:
@@ -3344,6 +3370,11 @@ async def admin_clinica(slug: str, msg: str = "", admin: str = Depends(exigir_ad
       <label>Situação</label><select name="situacao">{''.join(f'<option value="{v}" {"selected" if situacao(c) == v else ""}>{t}</option>' for v, t in SITUACOES.items())}</select>
       <label><input type="checkbox" name="desativada" value="1" {'checked' if c.get('desativada') else ''}> Clínica desativada (ninguém entra, o assistente para)</label>
       <div style="margin-top:12px"><button class="btn">Salvar</button></div></form>
+    <div class="card"><h2>Quem entra pelo WhatsApp</h2>
+      {''.join(f'<form method="post" action="/admin/clinicas/{slug}/desvincular" style="display:flex;gap:10px;align-items:center;margin-bottom:6px;font-size:14px">'
+               f'<input type="hidden" name="tel" value="{esc(t)}"><span>{esc(fmt_tel(t))}</span><button class="btn sec peq">Desvincular</button></form>'
+               for t, _ in tels_da_clinica(slug)) or '<p style="font-size:14px;color:var(--txt2)">Ninguém ainda.</p>'}
+      <p style="font-size:13px;color:var(--txt2);margin-top:6px">Desvincular faz esse celular parar de entrar nesta clínica. Se ele pedir o código de novo, nasce uma conta nova.</p></div>
     <form method="post" action="/admin/clinicas/{slug}/usuario" class="card"><h2>Acessos</h2>
       <ul style="margin:0 0 10px 18px;font-size:14px">{users or '<li>nenhum</li>'}</ul>
       <p style="font-size:13px;color:var(--txt2)">Para criar um acesso ou trocar a senha de um que já existe:</p>
@@ -3363,9 +3394,9 @@ async def admin_clinica(slug: str, msg: str = "", admin: str = Depends(exigir_ad
 def apagar_usuario(email: str, slug: str):
     email = email.strip().lower()
     u = obter_usuario(email) or {}
-    for tel in {tel_br(u.get("tel", "")), tel_br(email[4:] if email.startswith("tel:") else "")} - {""}:
-        if R.get(f"cl:tel_login:{tel}") == email:
-            R.delete(f"cl:tel_login:{tel}")
+    for k in list(R.scan_iter(match="cl:tel_login:*", count=500)):
+        if R.get(k) == email:
+            R.delete(k)
     encerrar_sessoes(email)
     R.delete(f"cl:usuario:{email}", f"cl:assinando:{email}")
     R.srem(K(slug, "usuarios"), email)
@@ -3459,6 +3490,14 @@ async def admin_clinica_salvar(slug: str, request: Request, admin: str = Depends
     salvar_clinica(c)
     R.delete(K(slug, "zapi_status"))
     return RedirectResponse(f"/admin/clinicas/{slug}?msg=Salvo.", status_code=303)
+
+
+@router.post("/admin/clinicas/{slug}/desvincular")
+async def admin_desvincular_tel(slug: str, tel: str = Form(""), admin: str = Depends(exigir_admin)):
+    if not obter_clinica(slug):
+        raise HTTPException(status_code=404)
+    desvincular_tel(slug, tel)
+    return RedirectResponse(f"/admin/clinicas/{slug}?msg=" + quote(f"{fmt_tel(tel)} desvinculado."), status_code=303)
 
 
 @router.post("/admin/clinicas/{slug}/usuario")
