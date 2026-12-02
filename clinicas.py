@@ -41,6 +41,7 @@ from urllib.parse import quote
 import httpx
 import redis
 import agenda as AG
+import whatsapp_provedor as WA
 from anthropic import Anthropic
 from fastapi import APIRouter, Request, Depends, HTTPException, Form, UploadFile, File
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -122,6 +123,27 @@ def fmt_tel(tel: str) -> str:
     return tel
 
 
+def tel_br(v) -> str:
+    """Celular no formato do WhatsApp (55 + DDD + 9 digitos). Aceita '(51) 99999-8888', com ou sem 55,
+    e celular antigo sem o 9. Devolve '' se nao parece celular brasileiro."""
+    d = so_digitos(v)
+    if len(d) in (10, 11):
+        d = "55" + d
+    if d.startswith("55") and len(d) == 12 and d[4] in "6789":
+        d = d[:4] + "9" + d[4:]
+    return d if d.startswith("55") and len(d) == 13 else ""
+
+
+def variantes_tel(tel: str) -> list:
+    """O WhatsApp as vezes guarda o numero sem o 9 extra. Considera as duas formas."""
+    v = [tel]
+    if tel.startswith("55") and len(tel) == 13 and tel[4] == "9":
+        v.append(tel[:4] + tel[5:])
+    elif tel.startswith("55") and len(tel) == 12:
+        v.append(tel[:4] + "9" + tel[4:])
+    return v
+
+
 def ha_quanto(iso: str) -> str:
     try:
         dt = datetime.fromisoformat(iso)
@@ -193,6 +215,43 @@ def salvar_usuario(u: dict):
     R.sadd(K(u["slug"], "usuarios"), u["email"])
 
 
+def contato_usuario(u: dict) -> str:
+    """Como mostrar quem e o usuario: e-mail, ou o celular de quem entra pelo WhatsApp."""
+    if u.get("email", "").startswith("tel:"):
+        return fmt_tel(u.get("tel") or u["email"][4:])
+    return u.get("email", "")
+
+
+def ligar_tel_ao_usuario(tel: str, ident: str):
+    """Deixa o usuario entrar tambem pelo codigo no WhatsApp deste numero."""
+    tel = tel_br(tel)
+    if tel:
+        R.set(f"cl:tel_login:{tel}", ident)
+
+
+def usuario_por_tel(tel: str) -> dict | None:
+    """Usuario que entra com este celular: pelo vinculo salvo ou, para contas antigas, pelo WhatsApp de avisos da clinica."""
+    tel = tel_br(tel)
+    if not tel:
+        return None
+    for v in variantes_tel(tel):
+        ident = R.get(f"cl:tel_login:{v}")
+        u = obter_usuario(ident) if ident else None
+        if u:
+            return u
+    u = obter_usuario(f"tel:{tel}")
+    if u:
+        return u
+    for c in listar_clinicas():
+        if c.get("desativada") or tel_br(c.get("recepcao_tel", "")) != tel:
+            continue
+        us = usuarios_da_clinica(c["slug"])
+        if us:
+            ligar_tel_ao_usuario(tel, us[0]["email"])
+            return us[0]
+    return None
+
+
 def usuarios_da_clinica(slug: str) -> list:
     return [u for u in (obter_usuario(e) for e in sorted(R.smembers(K(slug, "usuarios")))) if u]
 
@@ -229,9 +288,22 @@ def sessao_atual(request: Request) -> dict | None:
 
 
 def situacao(c: dict) -> str:
-    """ativa | pendente (criou a conta e ainda nao pagou) | bloqueada (assinatura cancelada ou pausada).
-    Clinicas cadastradas pelo admin, sem assinatura, contam como ativas."""
-    return c.get("situacao") or "ativa"
+    """ativa | pendente (criou a conta e ainda nao pagou) | bloqueada (assinatura cancelada ou pausada,
+    ou o periodo pago por Pix/cartao acabou). Clinicas cadastradas pelo admin, sem assinatura, contam como ativas."""
+    s = c.get("situacao") or "ativa"
+    if s == "ativa" and periodo_vencido(c):
+        return "bloqueada"
+    return s
+
+
+def periodo_vencido(c: dict) -> bool:
+    """Pagou um periodo avulso (Pix ou cartao, sem debito automatico) e ele ja acabou."""
+    if not c.get("pago_ate") or (c.get("assinatura") or {}).get("status_mp") == "authorized":
+        return False
+    try:
+        return datetime.fromisoformat(c["pago_ate"]) < agora()
+    except ValueError:
+        return False
 
 
 def exigir_login(request: Request) -> dict:
@@ -366,6 +438,8 @@ def zapi_configurada(c: dict) -> bool:
 
 
 async def enviar(c: dict, tel: str, texto: str) -> bool:
+    if evo_configurada(c):
+        return await enviar_evolution(c, tel, texto)
     if not zapi_configurada(c):
         print(f"CLINICA {c['slug']}: Z-API nao configurada, mensagem nao enviada")
         return False
@@ -382,6 +456,8 @@ async def enviar(c: dict, tel: str, texto: str) -> bool:
 
 async def status_conexao(c: dict) -> dict:
     """{'estado': 'conectado'|'desconectado'|'sem_config'|'erro', 'detalhe': str}"""
+    if evo_configurada(c):
+        return await status_evolution(c)
     if not zapi_configurada(c):
         return {"estado": "sem_config", "detalhe": "A gente está preparando o número da sua clínica. "
                 "Em até 24 horas o QR Code aparece aqui para você conectar o WhatsApp."}
@@ -425,6 +501,157 @@ async def avisar_recepcao(c: dict, texto: str):
     tel = so_digitos(c.get("recepcao_tel", ""))
     if tel:
         await enviar(c, tel, texto)
+
+
+async def codigo_pareamento_zapi(c: dict, numero: str) -> dict:
+    """Codigo de 8 caracteres para conectar sem QR Code (Z-API: GET /phone-code/{numero})."""
+    url, hd = _zapi(c, f"phone-code/{tel_br(numero)}")
+    try:
+        async with httpx.AsyncClient(timeout=20) as http:
+            resp = await http.get(url, headers=hd)
+        d = resp.json() if resp.status_code < 300 else {}
+        return {"codigo": str(d.get("code") or d.get("value") or "").replace("-", "")}
+    except Exception as e:
+        print(f"ZAPI phone-code {c['slug']}: {e}")
+        return {}
+
+
+# ============================================================
+# EVOLUTION API (instancia de cada clinica, criada sozinha quando ela paga)
+# ============================================================
+# Usa o mesmo servidor da Evolution do numero de vendas (EVOLUTION_URL e EVOLUTION_API_KEY).
+# Cada clinica ganha a instancia "aga-<slug>", com o webhook apontando para /webhook/clinica/<slug>/<chave>.
+# Na clinica: provedor="evolution", evo_instance="aga-<slug>".
+EVO_EVENTOS = ["MESSAGES_UPSERT", "CONNECTION_UPDATE", "QRCODE_UPDATED"]
+
+
+def _evo_base() -> tuple[str, str]:
+    return (os.environ.get("EVOLUTION_URL", "") or "").rstrip("/"), os.environ.get("EVOLUTION_API_KEY", "")
+
+
+def evolution_disponivel() -> bool:
+    return all(_evo_base())
+
+
+def evo_configurada(c: dict) -> bool:
+    return c.get("provedor") == "evolution" and bool(c.get("evo_instance"))
+
+
+def whatsapp_configurado(c: dict) -> bool:
+    return evo_configurada(c) or zapi_configurada(c)
+
+
+def provedor_novas_clinicas() -> str:
+    """Onde criar o numero de quem paga: CLINICA_PROVEDOR (evolution ou zapi); sem ela, Evolution se estiver configurada."""
+    p = (os.environ.get("CLINICA_PROVEDOR") or "").strip().lower()
+    if p in ("zapi", "evolution"):
+        return p
+    return "evolution" if evolution_disponivel() else "zapi"
+
+
+async def _evo(metodo: str, caminho: str, corpo: dict | None = None, timeout: int = 20) -> tuple[int, dict]:
+    base, chave = _evo_base()
+    async with httpx.AsyncClient(timeout=timeout) as http:
+        resp = await http.request(metodo, f"{base}{caminho}", json=corpo,
+                                  headers={"apikey": chave, "Content-Type": "application/json"})
+    try:
+        d = resp.json()
+    except Exception:
+        d = {"texto": resp.text[:300]}
+    return resp.status_code, (d if isinstance(d, dict) else {"lista": d})
+
+
+def evo_webhook(c: dict) -> dict:
+    return {"enabled": True, "url": url_webhook(c), "byEvents": False, "base64": True, "events": EVO_EVENTOS}
+
+
+async def criar_instancia_evolution(slug: str) -> bool | str | None:
+    """Cria a instancia da clinica na Evolution e aponta o webhook. True se deu certo,
+    None se a Evolution nao esta configurada, ou o texto do erro."""
+    if not evolution_disponivel():
+        return None
+    c = obter_clinica(slug)
+    nome = c.get("evo_instance") or f"aga-{slug}"[:60]
+    try:
+        code, d = await _evo("POST", "/instance/create", {"instanceName": nome, "integration": "WHATSAPP-BAILEYS",
+                                                          "qrcode": False, "webhook": evo_webhook(c)}, timeout=40)
+        ja_existe = code in (400, 403, 409) and "already" in json.dumps(d).lower()
+        if code >= 300 and not ja_existe:
+            return f"criar instância: {code} {json.dumps(d)[:200]}"
+        c = obter_clinica(slug)
+        c.update({"provedor": "evolution", "evo_instance": nome, "evo_criada_em": agora().isoformat(timespec="seconds")})
+        salvar_clinica(c)
+        code2, d2 = await _evo("POST", f"/webhook/set/{nome}", {"webhook": evo_webhook(c)})
+        if code2 >= 300:
+            return f"instância {nome} criada, mas o webhook falhou ({code2} {json.dumps(d2)[:200]})."
+        print(f"EVOLUTION instancia criada para {slug}: {nome}")
+        return True
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"
+
+
+async def enviar_evolution(c: dict, tel: str, texto: str) -> bool:
+    try:
+        code, d = await _evo("POST", f"/message/sendText/{c['evo_instance']}", {"number": tel_envio(tel), "text": texto}, timeout=30)
+        print(f"CLINICA {c['slug']} EVOLUTION {code}")
+        mid = (d.get("key") or {}).get("id")
+        if mid:   # para o webhook saber que foi o assistente (e nao a recepcao pelo celular) que mandou
+            R.set(K(c["slug"], "evo_enviada", mid), "1", ex=86400)
+        return code < 300
+    except Exception as e:
+        print(f"CLINICA {c['slug']} ERRO envio evolution: {e}")
+        return False
+
+
+async def status_evolution(c: dict) -> dict:
+    ck = K(c["slug"], "zapi_status")
+    cache = R.get(ck)
+    if cache:
+        return json.loads(cache)
+    try:
+        code, d = await _evo("GET", f"/instance/connectionState/{c['evo_instance']}", timeout=8)
+        estado = str((d.get("instance") or {}).get("state") or d.get("state") or "").lower()
+        if code < 300 and estado == "open":
+            st = {"estado": "conectado", "detalhe": "WhatsApp conectado."}
+        elif code < 300:
+            st = {"estado": "desconectado", "detalhe": "Falta conectar o WhatsApp da clínica. Leva um minuto, pelo próprio celular."}
+        else:
+            st = {"estado": "erro", "detalhe": f"Não deu para consultar a conexão (código {code})."}
+    except Exception as e:
+        st = {"estado": "erro", "detalhe": f"Não deu para consultar a conexão ({type(e).__name__})."}
+    R.set(ck, json.dumps(st), ex=20)
+    return st
+
+
+async def conectar_evolution(c: dict, numero: str = "") -> dict:
+    """Pede a conexao. Sem numero: QR Code. Com numero: tambem o codigo de 8 caracteres (conectar so pelo celular).
+    Devolve {'qr': data-url ou '', 'codigo': 'ABCD1234' ou ''}."""
+    caminho = f"/instance/connect/{c['evo_instance']}" + (f"?number={tel_br(numero)}" if numero else "")
+    try:
+        code, d = await _evo("GET", caminho, timeout=25)
+    except Exception as e:
+        print(f"EVOLUTION connect {c['slug']}: {e}")
+        return {}
+    if code >= 300:
+        print(f"EVOLUTION connect {c['slug']}: {code} {json.dumps(d)[:200]}")
+        return {}
+    qr = str(d.get("base64") or (d.get("qrcode") or {}).get("base64") or "")
+    if qr and not qr.startswith("data:image"):
+        qr = "data:image/png;base64," + qr
+    codigo = str(d.get("pairingCode") or (d.get("qrcode") or {}).get("pairingCode") or "").replace("-", "")
+    return {"qr": qr, "codigo": codigo}
+
+
+async def evento_conexao(c: dict, estado: str):
+    """Aviso de conexao da Evolution: limpa o cache e, na primeira vez que conecta, marca a etapa."""
+    R.delete(K(c["slug"], "zapi_status"))
+    if estado == "open":
+        c = obter_clinica(c["slug"])
+        if c and not c.get("conectado_em"):
+            c["conectado_em"] = agora().isoformat(timespec="seconds")
+            salvar_clinica(c)
+            marcar_etapa(c["slug"], "conectou")
+            await avisar_equipe_aga(f"{c['nome']} conectou o WhatsApp.", "Clínica conectou o WhatsApp")
 
 
 # ============================================================
@@ -1548,6 +1775,17 @@ async def webhook_clinica(slug: str, chave: str, request: Request):
         d = await request.json()
     except Exception:
         return {"status": "ignorado"}
+    if WA.eh_evolution(d):     # instancia da clinica na Evolution: traduz para o formato da Z-API
+        ev = str(d.get("event", "")).lower().replace("_", ".")
+        dados_ev = d.get("data") if isinstance(d.get("data"), dict) else {}
+        if ev == "connection.update":
+            await evento_conexao(c, str(dados_ev.get("state", "")).lower())
+            return {"status": "ok"}
+        d = await WA.evolution_para_zapi(d, com_midia=True)
+        if d is None:
+            return {"status": "ignorado"}
+        if d.get("fromMe") and d.get("messageId") and R.get(K(slug, "evo_enviada", d["messageId"])):
+            d["fromApi"] = True
     if d.get("type") != "ReceivedCallback" or d.get("isGroup") or d.get("isNewsletter") or d.get("broadcast"):
         return {"status": "ignorado"}
     tel = so_digitos(d.get("phone", ""))
@@ -1580,7 +1818,7 @@ async def webhook_clinica(slug: str, chave: str, request: Request):
         return {"status": "ok"}
 
     registrar_msg(slug, tel, "paciente", texto, nome=d.get("senderName") or d.get("chatName") or "")
-    if c.get("bot_ativo") and conv(slug, tel)["estado"] == "assistente":
+    if c.get("bot_ativo") and situacao(c) == "ativa" and conv(slug, tel)["estado"] == "assistente":
         agendar_resposta(slug, tel)
     return {"status": "ok"}
 
@@ -1907,22 +2145,29 @@ def nome_ou_tel(info: dict) -> str:
 # LOGIN
 # ============================================================
 @router.get("/entrar", response_class=HTMLResponse)
-def entrar_get(request: Request, erro: str = ""):
+def entrar_get(request: Request, erro: str = "", tel: str = "", modo: str = ""):
     if sessao_atual(request):
         return RedirectResponse("/painel", status_code=303)
     aviso = f'<div class="aviso erro">{esc(erro)}</div>' if erro else ""
+    pre = fmt_tel(tel) if tel_br(tel) else tel
     corpo = f"""<div class="login">
       <p class="mono" style="font-size:12px;color:var(--txt2);margin-bottom:8px">a gente assume</p>
       <h1>Entrar</h1>
-      <p style="color:var(--txt2);margin-bottom:18px">Acompanhe o atendimento da sua clínica.</p>
+      <p style="color:var(--txt2);margin-bottom:18px">Digite o seu WhatsApp. A gente manda um código por lá.</p>
       {aviso}
-      <form method="post" class="card">
-        <label>E-mail</label><input type="email" name="email" required autofocus autocomplete="username">
-        <label>Senha</label><input type="password" name="senha" required autocomplete="current-password">
-        <div style="margin-top:16px"><button class="btn" style="width:100%">Entrar</button></div>
+      <form method="post" action="/entrar/whatsapp" class="card">
+        <label>Seu WhatsApp, com DDD</label>
+        <input type="tel" name="tel" required inputmode="tel" autocomplete="tel" placeholder="(51) 99999-8888" value="{esc(pre)}" {'' if modo == 'email' else 'autofocus'}>
+        <div style="margin-top:16px"><button class="btn" style="width:100%">Receber código no WhatsApp</button></div>
       </form>
-      <p style="font-size:14px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap">
-        <a href="/esqueci">Esqueci a senha</a><a href="/criar-conta"><b>Criar conta</b></a></p>
+      <details class="card" {'open' if modo == 'email' else ''}><summary style="cursor:pointer;font-size:14px">Entrar com e-mail e senha</summary>
+      <form method="post" action="/entrar" style="margin-top:10px">
+        <label>E-mail</label><input type="email" name="email" required autocomplete="username">
+        <label>Senha</label><input type="password" name="senha" required autocomplete="current-password">
+        <div style="margin-top:16px"><button class="btn sec" style="width:100%">Entrar</button></div>
+      </form>
+      <p style="font-size:14px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:10px">
+        <a href="/esqueci">Esqueci a senha</a><a href="/criar-conta">Criar conta com e-mail</a></p></details>
     </div>"""
     return html_resp(pagina("Entrar", corpo))
 
@@ -1933,13 +2178,13 @@ def entrar_post(request: Request, email: str = Form(""), senha: str = Form("")):
     ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "").split(",")[0].strip()
     tk = f"cl:tentativas:{email}:{ip}"
     if int(R.get(tk) or 0) >= 10:
-        return RedirectResponse("/entrar?erro=Muitas+tentativas.+Espere+15+minutos.", status_code=303)
+        return RedirectResponse("/entrar?erro=Muitas+tentativas.+Espere+15+minutos.&modo=email", status_code=303)
     u = obter_usuario(email)
     c = obter_clinica(u["slug"]) if u else None
     if not u or not c or c.get("desativada") or not conferir_senha(senha, u.get("hash", "")):
         R.incr(tk)
         R.expire(tk, 900)
-        return RedirectResponse("/entrar?erro=E-mail+ou+senha+incorretos.", status_code=303)
+        return RedirectResponse("/entrar?erro=E-mail+ou+senha+incorretos.&modo=email", status_code=303)
     R.delete(tk)
     resp = RedirectResponse("/painel", status_code=303)
     resp.set_cookie(COOKIE, criar_sessao(email), max_age=SESSAO_DIAS * 86400, httponly=True,
@@ -2948,6 +3193,10 @@ async def painel_config_post(request: Request, s: dict = Depends(exigir_login)):
 def painel_senha(erro: str = "", ok: str = "", s: dict = Depends(exigir_login)):
     aviso = (f'<div class="aviso erro">{esc(erro)}</div>' if erro else "") + \
             ('<div class="aviso">Senha trocada.</div>' if ok else "")
+    if s["usuario"]["email"].startswith("tel:"):
+        corpo = ('<div class="card" style="max-width:420px"><h2>Senha</h2><p style="font-size:14px">Você entra com o código que '
+                 f'chega no WhatsApp {esc(contato_usuario(s["usuario"]))}. Não precisa de senha.</p></div>')
+        return html_resp(pagina("Senha", corpo, s, "senha"))
     corpo = f"""{aviso}<form method="post" class="card" style="max-width:420px"><h2>Trocar senha</h2>
       <label>Senha atual</label><input type="password" name="atual" required autocomplete="current-password">
       <label>Nova senha (mínimo 8 caracteres)</label><input type="password" name="nova" required minlength="8" autocomplete="new-password">
@@ -2998,6 +3247,7 @@ async def admin_clinicas(msg: str = "", admin: str = Depends(exigir_admin)):
               + "".join(linhas) + "</table>") if linhas else '<div class="vazio">Nenhuma clínica assinante ainda.</div>'
     aviso = f'<div class="aviso">{esc(msg)}</div>' if msg else ""
     corpo = f"""<p style="margin-bottom:12px"><a href="/admin">Painel admin</a></p>{aviso}
+    {html_admin_etapas()}
     {html_leads()}
     <div class="card"><h2>Clínicas (assinantes)</h2>{tabela}</div>
     {html_admin_plano()}
@@ -3043,7 +3293,7 @@ async def admin_clinica(slug: str, msg: str = "", admin: str = Depends(exigir_ad
     if not c:
         raise HTTPException(status_code=404)
     st = await status_conexao(c)
-    users = "".join(f"""<li style="margin-bottom:6px">{esc(u.get('nome') or '')} &lt;{esc(u['email'])}&gt;
+    users = "".join(f"""<li style="margin-bottom:6px">{esc(u.get('nome') or '')} &lt;{esc(contato_usuario(u))}&gt;
         <form method="post" action="/admin/clinicas/{slug}/usuario/remover" style="display:inline">
         <input type="hidden" name="email" value="{esc(u['email'])}"><button class="btn sec peq">Remover acesso</button></form></li>"""
         for u in usuarios_da_clinica(slug))
@@ -3067,7 +3317,11 @@ async def admin_clinica(slug: str, msg: str = "", admin: str = Depends(exigir_ad
       para o painel ver quando a recepção responde pelo celular (e pausar o assistente naquela conversa).</p>
       <form method="post" action="/admin/clinicas/{slug}/webhook" style="margin-top:10px">
         <button class="btn sec peq">Configurar isso na Z-API automaticamente</button></form>
-      {f'<form method="post" action="/admin/clinicas/{slug}/criar-zapi" style="margin-top:8px"><button class="btn sec peq">Criar e assinar a instância Z-API agora (parceiro)</button></form>' if not zapi_configurada(c) and ZAPI_PARTNER else ''}
+      {f'<form method="post" action="/admin/clinicas/{slug}/criar-zapi" style="margin-top:8px"><button class="btn sec peq">Criar e assinar a instância Z-API agora (parceiro)</button></form>' if not whatsapp_configurado(c) and ZAPI_PARTNER else ''}
+      {f'<form method="post" action="/admin/clinicas/{slug}/criar-evolution" style="margin-top:8px"><button class="btn sec peq">Criar o número na Evolution agora</button></form>' if not whatsapp_configurado(c) and evolution_disponivel() else ''}
+      <p style="font-size:13px;color:var(--txt2);margin-top:8px">Número: {('Evolution, instância <span class="mono">' + esc(c['evo_instance']) + '</span>') if evo_configurada(c) else ('Z-API' if zapi_configurada(c) else 'ainda não criado')}.
+      {('Pago até ' + esc(c['pago_ate'][:10]) + '.') if c.get('pago_ate') else ''}
+      {('Etapas: ' + ', '.join(esc(k) + ' ' + esc(v[:10]) for k, v in (c.get('etapas') or {}).items())) if c.get('etapas') else ''}</p>
     </div>
     {html_exp_admin(c)}
     <div class="card"><h2>Teste sem Mercado Pago</h2>
@@ -3102,6 +3356,10 @@ async def admin_clinica(slug: str, msg: str = "", admin: str = Depends(exigir_ad
 
 def apagar_usuario(email: str, slug: str):
     email = email.strip().lower()
+    u = obter_usuario(email) or {}
+    for tel in {tel_br(u.get("tel", "")), tel_br(email[4:] if email.startswith("tel:") else "")} - {""}:
+        if R.get(f"cl:tel_login:{tel}") == email:
+            R.delete(f"cl:tel_login:{tel}")
     encerrar_sessoes(email)
     R.delete(f"cl:usuario:{email}", f"cl:assinando:{email}")
     R.srem(K(slug, "usuarios"), email)
@@ -3359,7 +3617,9 @@ def html_admin_plano() -> str:
                   'Para cobrar de verdade, use o Access Token de produção da conta de vocês.</div>')
     return f"""<form method="post" action="/admin/plano" class="card"><h2>Plano (o que a clínica paga ao criar a conta)</h2>{falta}
       <div class="grid2"><div><label>Nome que aparece no Mercado Pago</label><input type="text" name="nome" value="{esc(p.get('nome', ''))}"></div>
-      <div><label>Mensalidade em R$ (tudo incluído)</label><input type="text" name="valor" value="{esc(p.get('valor', ''))}" placeholder="ex.: 497"></div></div>
+      <div><label>Mensalidade em R$ (tudo incluído)</label><input type="text" name="valor" value="{esc(p.get('valor', ''))}" placeholder="ex.: 497"></div>
+      <div><label>Instalação em R$ (só no primeiro pagamento por Pix ou cartão; 0 para não cobrar)</label><input type="text" name="instalacao" value="{esc(p.get('instalacao', ''))}" placeholder="ex.: 0"></div>
+      <div><label>Dias liberados por pagamento (Pix ou cartão)</label><input type="text" name="dias" value="{esc(p.get('dias', '') or 30)}" placeholder="30"></div></div>
       <p style="font-size:13px;color:var(--txt2);margin-top:8px">Vale para as próximas assinaturas. Quem já assinou continua no valor que assinou.
       {('Plano no Mercado Pago: <span class="mono">' + esc(p.get('mp_plan_id', '')) + '</span>') if p.get('mp_plan_id') else 'Ainda não criado no Mercado Pago.'}</p>
       <div style="margin-top:10px"><button class="btn sec">Salvar plano</button></div></form>"""
@@ -3368,8 +3628,11 @@ def html_admin_plano() -> str:
 @router.post("/admin/plano")
 async def admin_plano(request: Request, admin: str = Depends(exigir_admin)):
     f = await request.form()
-    R.set("cl:plano", json.dumps({"nome": str(f.get("nome", "")).strip()[:120] or "a gente assume",
-                                  "valor": str(f.get("valor", "")).strip().replace("R$", "").replace(",", ".").strip()}))
+    def _num(ch):
+        return str(f.get(ch, "")).strip().replace("R$", "").replace(",", ".").strip()
+    R.set("cl:plano", json.dumps({**obter_plano(), "nome": str(f.get("nome", "")).strip()[:120] or "a gente assume",
+                                  "valor": _num("valor"), "instalacao": _num("instalacao"),
+                                  "dias": so_digitos(f.get("dias", "")) or "30"}))
     plano, erro = await garantir_plano_mp()
     msg = f"Plano salvo e criado no Mercado Pago ({plano['mp_plan_id']})." if plano else f"Plano salvo, mas: {erro}"
     return RedirectResponse("/admin/clinicas?msg=" + quote(msg), status_code=303)
@@ -3437,6 +3700,7 @@ async def criar_conta_post(request: Request, clinica: str = Form(""), nome: str 
                     "criado_em": agora().isoformat(timespec="seconds"), "situacao": "pendente",
                     "recepcao_tel": so_digitos(whatsapp), "origem": "cadastro"})
     salvar_usuario({"email": email, "nome": nome.strip()[:80], "slug": slug, "hash": hash_senha(senha)})
+    ligar_tel_ao_usuario(whatsapp, email)      # entra tambem pelo codigo no WhatsApp
     tarefa = asyncio.create_task(avisar_equipe_aga(
         f"Cadastro novo (ainda não assinou): {clinica}\nContato: {nome.strip()} / {email} / {fmt_tel(whatsapp)}\n"
         f"{BASE_URL}/admin/clinicas/{slug}", "Cadastro novo na plataforma"))
@@ -3540,27 +3804,52 @@ async def aplicar_assinatura(slug: str, dados: dict) -> dict | None:
         c["bot_ativo"] = False
     salvar_clinica(c)
     if antes != "ativa" and c["situacao"] == "ativa" and not c.get("aviso_pago_enviado"):
-        c["aviso_pago_enviado"] = True
-        salvar_clinica(c)
-        donos = ", ".join(u["email"] for u in usuarios_da_clinica(slug))
-        criada = await criar_instancia_zapi(slug) if not zapi_configurada(c) else None
-        if criada is True:
-            await avisar_equipe_aga(
-                f"Clínica nova pagou: {c['nome']}\nContato: {donos} / {fmt_tel(c.get('recepcao_tel', ''))}\n"
-                f"O número dela na Z-API já foi criado e assinado sozinho. Ela conecta lendo o QR Code no painel.",
-                "Clínica nova pagou")
-        else:
-            motivo = f"\nA criação automática falhou: {criada}" if isinstance(criada, str) else ""
-            await avisar_equipe_aga(
-                f"Clínica nova pagou: {c['nome']}\nContato: {donos} / {fmt_tel(c.get('recepcao_tel', ''))}\n"
-                f"Criar a instância Z-API dela e preencher em {BASE_URL}/admin/clinicas/{slug} (prazo prometido: 24h).{motivo}",
-                "Clínica nova pagou: criar o WhatsApp dela")
+        await ao_ativar(slug)
     elif antes == "ativa" and c["situacao"] == "bloqueada":
         extra = (f"\nSe ela não voltar, cancele a instância Z-API dela ({c.get('zapi_instance')}) no painel da Z-API, "
                  "para não seguir pagando por ela.") if c.get("zapi_instance") else ""
         await avisar_equipe_aga(f"A assinatura da {c['nome']} ficou {status_mp} no Mercado Pago. O assistente dela foi desligado.{extra}",
                                 "Assinatura parada")
-    return c
+    return obter_clinica(slug) or c
+
+
+async def ao_ativar(slug: str):
+    """Primeira vez que a clinica fica ativa (assinatura ou Pix/cartao): cria o numero dela
+    (Evolution ou Z-API), avisa a equipe, marca o funil de vendas e manda o link para conectar."""
+    c = obter_clinica(slug)
+    if not c or c.get("aviso_pago_enviado"):
+        return
+    c["aviso_pago_enviado"] = True
+    salvar_clinica(c)
+    marcar_etapa(slug, "pagou")
+    donos = ", ".join(contato_usuario(u) for u in usuarios_da_clinica(slug))
+    criada, onde = None, provedor_novas_clinicas()
+    if not whatsapp_configurado(c):
+        criada = await (criar_instancia_evolution(slug) if onde == "evolution" else criar_instancia_zapi(slug))
+    contato = f"Contato: {donos} / {fmt_tel(c.get('recepcao_tel', ''))}"
+    if criada is True:
+        nome_onde = "na Evolution" if onde == "evolution" else "na Z-API"
+        await avisar_equipe_aga(f"Clínica nova pagou: {c['nome']}\n{contato}\nO número dela {nome_onde} já foi criado sozinho. "
+                                "Ela conecta pelo painel (QR Code ou código no celular).", "Clínica nova pagou")
+    elif criada is None and whatsapp_configurado(c):
+        await avisar_equipe_aga(f"Clínica nova pagou: {c['nome']}\n{contato}\nEla já tinha número configurado.", "Clínica nova pagou")
+    else:
+        motivo = f"\nA criação automática falhou: {criada}" if isinstance(criada, str) else ""
+        await avisar_equipe_aga(
+            f"Clínica nova pagou: {c['nome']}\n{contato}\n"
+            f"Criar o número dela e preencher em {BASE_URL}/admin/clinicas/{slug} (prazo prometido: 24h).{motivo}",
+            "Clínica nova pagou: criar o WhatsApp dela")
+    tel = tel_br(c.get("lead_tel") or c.get("recepcao_tel", ""))
+    if tel:
+        try:
+            from main import mudar_status, obter_funil
+            if obter_funil(tel) or c.get("lead_tel"):
+                mudar_status(tel, "pagou")
+        except Exception as e:
+            print(f"funil pagou {slug}: {e}")
+        if criada is True or whatsapp_configurado(obter_clinica(slug) or {}):
+            await enviar_whatsapp_vendas(tel, f"Pagamento confirmado. Agora falta só conectar o WhatsApp da {c['nome']}, "
+                                              f"pelo próprio celular, em 1 minuto:\n{BASE_URL}/painel/whatsapp")
 
 
 async def criar_instancia_zapi(slug: str) -> bool | str | None:
@@ -3631,6 +3920,11 @@ async def tratar_webhook_mp(tipo: str, id_mp: str) -> bool:
             code, d = await mp("GET", f"/v1/payments/{id_mp}")
             if code != 200:
                 return False
+            slug_pag = slug_do_pagamento(d)
+            if slug_pag:                       # Pix ou cartao pelo Checkout Pro (/pagar)
+                if obter_clinica(slug_pag):
+                    await aplicar_pagamento(slug_pag, d)
+                return True
             pid = (d.get("metadata") or {}).get("preapproval_id") or d.get("preapproval_id")
             ref = str(d.get("external_reference", ""))
             if not pid:
@@ -3687,7 +3981,7 @@ def html_leads() -> str:
         if situacao(c) == "ativa" or c.get("desativada"):
             continue
         us = usuarios_da_clinica(c["slug"])
-        contato = ", ".join(f"{esc(u.get('nome') or '')} &lt;{esc(u['email'])}&gt;" for u in us)
+        contato = ", ".join(f"{esc(u.get('nome') or '')} &lt;{esc(contato_usuario(u))}&gt;" for u in us)
         tel = so_digitos(c.get("recepcao_tel", ""))
         wa = f'<a href="https://wa.me/{tel_envio(tel)}" target="_blank" rel="noopener">{fmt_tel(tel)}</a>' if tel else ""
         linhas.append(f"""<tr><td><a href="/admin/clinicas/{c['slug']}">{esc(c['nome'])}</a></td><td>{contato}<br>{wa}</td>
@@ -3701,9 +3995,15 @@ def html_leads() -> str:
 def html_faixa_assinatura(c: dict, convite_experimentar: bool = True) -> str:
     sit = situacao(c)
     if sit == "ativa":
+        if perto_de_vencer(c):
+            fim = datetime.fromisoformat(c["pago_ate"]).strftime("%d/%m")
+            return faixa("renovar", f'O período pago vai até {fim}. <a href="/assinar">Pagar o próximo</a>')
         return ""
     v = valor_plano()
-    preco = f" ({fmt_reais(v)} por mês, tudo incluído)" if v else ""
+    preco = f" ({fmt_reais(v)} {periodo_txt()}, tudo incluído)" if v else ""
+    if periodo_vencido(c):
+        return faixa("assinatura", 'O período pago acabou e o assistente parou de responder. '
+                     '<a href="/assinar">Pagar e voltar</a>', erro=True)
     if sit == "bloqueada":
         return faixa("assinatura", 'O pagamento da assinatura parou e o assistente está desligado. '
                      '<a href="/assinar">Assinar de novo</a>', erro=True)
@@ -3714,22 +4014,39 @@ def html_faixa_assinatura(c: dict, convite_experimentar: bool = True) -> str:
 
 @router.get("/assinar", response_class=HTMLResponse)
 async def assinar(request: Request, erro: str = "", s: dict = Depends(exigir_login)):
-    c = await reverificar_assinatura(s["clinica"])
-    if situacao(c) == "ativa":
+    c = await reverificar_assinatura(obter_clinica(s["clinica"]["slug"]) or s["clinica"])
+    if situacao(c) == "ativa" and not perto_de_vencer(c):
         return RedirectResponse("/painel", status_code=303)
     v = valor_plano()
     if not v or not MP_TOKEN:
         miolo = '<div class="card"><p>O pagamento ainda não está disponível. A gente avisa você pelo WhatsApp.</p></div>'
     else:
-        miolo = f"""<div class="card">
-          <p class="mono" style="font-size:28px;font-weight:600">{fmt_reais(v)}<span style="font-size:14px;color:var(--txt2)"> por mês</span></p>
-          <p style="color:var(--txt2);font-size:14px;margin:6px 0 14px">Tudo incluído: o assistente no WhatsApp da clínica, o painel e o número.
-          Cobrança mensal pelo Mercado Pago. Você cancela quando quiser.</p>
-          <form method="post" action="/assinar"><button class="btn" style="width:100%">Pagar com Mercado Pago</button></form></div>"""
-    sub = ("O pagamento da sua assinatura parou. Para voltar a usar, assine de novo." if situacao(c) == "bloqueada"
-           else f"Assine para ligar o assistente da {esc(c['nome'])}.")
+        inst = 0.0 if c.get("instalacao_paga") else valor_instalacao()
+        linha_inst = (f'<p style="font-size:14px;margin-top:4px">+ {fmt_reais(inst)} de instalação, só agora. '
+                      f'Hoje você paga <b>{fmt_reais(v + inst)}</b>.</p>') if inst else ""
+        pend = c.get("pagamento_pend") or {}
+        aviso_pend = ('<div class="aviso">Você começou um pagamento que ainda não caiu. Se pagou por Pix, '
+                      'a gente libera sozinho assim que cair.</div>') if pend.get("status") in ("pending", "in_process") else ""
+        debito = ("" if inst or c.get("pago_ate") else
+                  '<form method="post" action="/assinar" style="margin-top:10px"><button class="btn sec" style="width:100%">'
+                  'Prefiro débito automático no cartão</button></form>')
+        miolo = f"""{aviso_pend}<div class="card">
+          <p class="mono" style="font-size:28px;font-weight:600">{fmt_reais(v)}<span style="font-size:14px;color:var(--txt2)"> {periodo_txt()}</span></p>
+          {linha_inst}
+          <p style="color:var(--txt2);font-size:14px;margin:6px 0 14px">Tudo incluído: o assistente no WhatsApp da clínica e o painel.
+          Pix ou cartão pelo Mercado Pago. Sem fidelidade.</p>
+          <form method="post" action="/pagar"><button class="btn" style="width:100%">Pagar com Pix ou cartão</button></form>
+          {debito}</div>"""
+    if periodo_vencido(c):
+        sub = "O período pago acabou. Pague o próximo para o assistente voltar a responder."
+    elif situacao(c) == "bloqueada":
+        sub = "O pagamento da sua assinatura parou. Para voltar a usar, assine de novo."
+    elif situacao(c) == "ativa":
+        sub = f"Pague o próximo período da {esc(c['nome'])}."
+    else:
+        sub = f"Falta pouco para ligar o assistente da {esc(c['nome'])}. Depois do pagamento você conecta o WhatsApp pelo celular."
     miolo += '<p style="font-size:14px"><a href="/painel">Voltar ao painel</a></p>'
-    return tela_publica("Assinatura", sub, miolo, erro)
+    return tela_publica("Pagamento", sub, miolo, erro)
 
 
 @router.post("/assinar")
@@ -3774,36 +4091,472 @@ async def assinar_retorno(request: Request, preapproval_id: str = ""):
                             status_code=303)
 
 
-# ---------- conectar o WhatsApp (QR Code da Z-API) ----------
-@router.get("/painel/whatsapp", response_class=HTMLResponse)
-async def painel_whatsapp(s: dict = Depends(exigir_login)):
+# ---------- etapas do cliente (para medir: entrou -> pagou -> conectou) ----------
+ETAPAS_CLIENTE = (("entrou", "Entraram pelo WhatsApp"), ("pagou", "Pagaram"), ("conectou", "Conectaram o WhatsApp"))
+
+
+def marcar_etapa(slug: str, etapa: str):
+    c = obter_clinica(slug)
+    if not c:
+        return
+    if etapa not in (c.get("etapas") or {}):
+        c.setdefault("etapas", {})[etapa] = agora().isoformat(timespec="seconds")
+        salvar_clinica(c)
+    R.sadd(f"cl:etapa:{etapa}", slug)
+
+
+def html_admin_etapas() -> str:
+    cel = "".join(f'<div class="stat"><div class="n">{R.scard(f"cl:etapa:{k}")}</div><div class="r">{t}</div></div>'
+                  for k, t in ETAPAS_CLIENTE)
+    return (f'<div class="card"><h2>Do WhatsApp até conectar</h2><div class="stats">{cel}</div>'
+            '<p style="font-size:13px;color:var(--txt2);margin-top:8px">Clínicas que passaram por cada etapa, desde o início.</p></div>')
+
+
+# ---------- entrar com o codigo no WhatsApp ----------
+# O lead conversou com o numero de vendas. No site ele digita o celular, recebe um codigo de 6 numeros
+# pelo proprio WhatsApp (mandado pelo numero de vendas) e entra. Se ainda nao tem conta, ela e criada
+# com o que a gente ja sabe dele (nome da clinica, cidade, endereco, horario: vem da captacao).
+# Chaves: cl:codigo:{tel} (hash + tentativas, 10 min), cl:cod_pend:{token} -> tel, cl:tel_login:{tel} -> usuario
+WHATSAPP_VENDAS = so_digitos(os.environ.get("WHATSAPP_VENDAS", "5551992687358"))
+CODIGO_MIN = 10
+CODIGO_TENTATIVAS = 5
+LEAD_CAMPOS = (("nome", "Clínica"), ("cidade", "Cidade"), ("endereco", "Endereço"), ("horario", "Horário"),
+               ("instagram", "Instagram"), ("site", "Site"))
+
+
+def _ip(request: Request) -> str:
+    return request.headers.get("x-forwarded-for", request.client.host if request.client else "").split(",")[0].strip()
+
+
+def _cookie_login(resp, ident: str):
+    resp.set_cookie(COOKIE, criar_sessao(ident), max_age=SESSAO_DIAS * 86400, httponly=True,
+                    secure=BASE_URL.startswith("https"), samesite="lax")
+    return resp
+
+
+async def enviar_whatsapp_vendas(tel: str, texto: str) -> bool:
+    """Manda pelo numero de vendas (o mesmo em que o lead conversou)."""
+    try:
+        from main import enviar_whatsapp
+        return bool(await enviar_whatsapp(tel, texto))
+    except Exception as e:
+        print(f"WHATSAPP vendas erro: {e}")
+        return False
+
+
+def link_whatsapp_vendas(texto: str = "") -> str:
+    return f"https://wa.me/{WHATSAPP_VENDAS}" + (f"?text={quote(texto)}" if texto else "")
+
+
+def dados_do_lead(tel: str) -> dict:
+    """O que a captacao e a conversa de vendas guardaram sobre este numero (lead_info, lead, funil)."""
+    out = {}
+    for v in variantes_tel(tel):
+        for chave in (f"lead_info:{v}", f"lead:{v}", f"funil:{v}"):
+            try:
+                d = json.loads(R.get(chave) or "{}")
+            except ValueError:
+                d = {}
+            for k, val in (d.items() if isinstance(d, dict) else ()):
+                if val and k not in out:
+                    out[k] = val
+    return out
+
+
+def conversou_com_a_gente(tel: str) -> bool:
+    """So manda codigo para quem ja tem conta ou ja conversou com o numero de vendas
+    (o codigo chega numa conversa que ele mesmo abriu; ninguem recebe mensagem do nada)."""
+    return bool(usuario_por_tel(tel)) or any(R.exists(f"historico:{v}") for v in variantes_tel(tel))
+
+
+def _hash_codigo(tel: str, codigo: str) -> str:
+    return hashlib.sha256(f"{tel}:{codigo}:{ADMIN_PASS}".encode()).hexdigest()
+
+
+def criar_conta_por_tel(tel: str) -> dict:
+    """Conta nova para quem entrou pelo codigo: clinica pendente, ja com os dados do lead."""
+    lead = dados_do_lead(tel)
+    nome_cl = str(lead.get("nome") or "").strip()[:120] or "Minha clínica"
+    base = slugificar(nome_cl if lead.get("nome") else f"clinica-{tel[-4:]}")
+    slug, n = base, 2
+    while R.exists(K(slug, "cfg")):
+        slug, n = f"{base}-{n}", n + 1
+    salvar_clinica({"slug": slug, "nome": nome_cl, "bot_ativo": False, "webhook_chave": secrets.token_urlsafe(18),
+                    "criado_em": agora().isoformat(timespec="seconds"), "situacao": "pendente",
+                    "recepcao_tel": tel, "lead_tel": tel, "origem": "whatsapp", "confirmar_dados": True,
+                    "lead": {k: str(lead[k])[:300] for k, _ in LEAD_CAMPOS if lead.get(k)}})
+    conf = {}
+    if lead.get("endereco"):
+        conf["endereco"] = str(lead["endereco"])[:300]
+    if lead.get("horario"):
+        conf["funcionamento"] = str(lead["horario"])[:300]
+    if conf:
+        salvar_conf(slug, conf)
+    u = {"email": f"tel:{tel}", "nome": "", "slug": slug, "tel": tel}
+    salvar_usuario(u)
+    ligar_tel_ao_usuario(tel, u["email"])
+    tarefa = asyncio.create_task(avisar_equipe_aga(
+        f"Lead entrou no painel pelo WhatsApp: {nome_cl} / {fmt_tel(tel)}\n{BASE_URL}/admin/clinicas/{slug}",
+        "Lead entrou no painel"))
+    _tarefas.add(tarefa)
+    tarefa.add_done_callback(_tarefas.discard)
+    return u
+
+
+@router.post("/entrar/whatsapp")
+async def entrar_whatsapp(request: Request, tel: str = Form("")):
+    t = tel_br(tel)
+    if not t:
+        return RedirectResponse("/entrar?erro=" + quote("Confira o número, com DDD.") + "&tel=" + quote(tel[:20]), status_code=303)
+    lim_ip, lim_tel = f"cl:cod_ip:{_ip(request)}", f"cl:cod_tel:{t}"
+    if int(R.get(lim_ip) or 0) >= 10 or int(R.get(lim_tel) or 0) >= 3:
+        return RedirectResponse("/entrar?erro=" + quote("Muitos códigos pedidos. Espere 15 minutos.") + f"&tel={t}", status_code=303)
+    if not conversou_com_a_gente(t):
+        return RedirectResponse(f"/entrar/primeiro?tel={t}", status_code=303)
+    for k, ttl in ((lim_ip, 3600), (lim_tel, 900)):
+        R.incr(k)
+        R.expire(k, ttl)
+    codigo = f"{secrets.randbelow(10 ** 6):06d}"
+    R.set(f"cl:codigo:{t}", json.dumps({"h": _hash_codigo(t, codigo), "tent": 0}), ex=CODIGO_MIN * 60)
+    ok = await enviar_whatsapp_vendas(t, f"Seu código para entrar na a gente assume: {codigo}\n\n"
+                                         f"Ele vale por {CODIGO_MIN} minutos. Se não foi você que pediu, é só ignorar.")
+    if not ok:
+        R.delete(f"cl:codigo:{t}")
+        return RedirectResponse("/entrar?erro=" + quote("Não deu para mandar o código agora. Tente de novo em 1 minuto.")
+                                + f"&tel={t}", status_code=303)
+    token = secrets.token_urlsafe(16)
+    R.set(f"cl:cod_pend:{token}", t, ex=CODIGO_MIN * 60 + 300)
+    return RedirectResponse(f"/entrar/codigo?t={token}", status_code=303)
+
+
+@router.get("/entrar/primeiro", response_class=HTMLResponse)
+def entrar_primeiro(tel: str = ""):
+    miolo = f"""<div class="card"><p>Para entrar com o <b>{esc(fmt_tel(tel))}</b>, mande um oi para a gente no WhatsApp
+      desse número primeiro. É por lá que chega o seu código.</p>
+      <div style="margin-top:14px"><a class="btn" style="width:100%;text-align:center" href="{link_whatsapp_vendas('Oi, quero conhecer')}">Chamar no WhatsApp</a></div>
+      <p style="font-size:14px;color:var(--txt2);margin-top:14px">Depois de mandar a mensagem, volte aqui e peça o código.</p></div>
+      <p style="font-size:14px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap">
+        <a href="/entrar?tel={esc(tel)}">Voltar</a><a href="/criar-conta">Criar conta com e-mail</a></p>"""
+    return tela_publica("Falta um oi", "A gente ainda não conversou com esse número.", miolo)
+
+
+@router.get("/entrar/codigo", response_class=HTMLResponse)
+def entrar_codigo_get(t: str = "", erro: str = ""):
+    tel = R.get(f"cl:cod_pend:{t}")
+    if not tel:
+        return RedirectResponse("/entrar?erro=" + quote("O código venceu. Peça outro."), status_code=303)
+    miolo = f"""<form method="post" class="card"><input type="hidden" name="t" value="{esc(t)}">
+      <label>Código de 6 números</label>
+      <input type="text" name="codigo" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" autocomplete="one-time-code" required autofocus
+        class="mono" style="font-size:26px;letter-spacing:6px;text-align:center">
+      <div style="margin-top:16px"><button class="btn" style="width:100%">Entrar</button></div></form>
+    <form method="post" action="/entrar/whatsapp" style="font-size:14px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center">
+      <input type="hidden" name="tel" value="{esc(tel)}">
+      <button class="link" style="background:none;border:0;padding:0;color:inherit;text-decoration:underline;cursor:pointer;font:inherit">Não chegou? Mandar de novo</button>
+      <a href="/entrar">Usar outro número</a></form>"""
+    return tela_publica("Confira o WhatsApp", f"A gente mandou um código para o {esc(fmt_tel(tel))}. Ele vale por {CODIGO_MIN} minutos.",
+                        miolo, erro)
+
+
+@router.post("/entrar/codigo")
+async def entrar_codigo_post(t: str = Form(""), codigo: str = Form("")):
+    tel = R.get(f"cl:cod_pend:{t}")
+    guardado = R.get(f"cl:codigo:{tel}") if tel else None
+    if not tel or not guardado:
+        return RedirectResponse("/entrar?erro=" + quote("O código venceu. Peça outro."), status_code=303)
+    d = json.loads(guardado)
+    if d.get("tent", 0) >= CODIGO_TENTATIVAS:
+        R.delete(f"cl:codigo:{tel}", f"cl:cod_pend:{t}")
+        return RedirectResponse("/entrar?erro=" + quote("Muitas tentativas. Peça outro código.") + f"&tel={tel}", status_code=303)
+    if not hmac.compare_digest(_hash_codigo(tel, so_digitos(codigo)), d.get("h", "")):
+        d["tent"] = d.get("tent", 0) + 1
+        R.set(f"cl:codigo:{tel}", json.dumps(d), keepttl=True)
+        return RedirectResponse(f"/entrar/codigo?t={quote(t)}&erro=" + quote("Código errado. Confira e tente de novo."), status_code=303)
+    R.delete(f"cl:codigo:{tel}", f"cl:cod_pend:{t}")
+    u = usuario_por_tel(tel)
+    if u:
+        c = obter_clinica(u["slug"])
+        if not c or c.get("desativada"):
+            return RedirectResponse("/entrar?erro=" + quote("Essa conta está desativada. Fale com a gente no WhatsApp."), status_code=303)
+    else:
+        u = criar_conta_por_tel(tel)
+    marcar_etapa(u["slug"], "entrou")
+    destino = "/primeiro-acesso" if (obter_clinica(u["slug"]) or {}).get("confirmar_dados") else "/painel"
+    return _cookie_login(RedirectResponse(destino, status_code=303), u["email"])
+
+
+# ---------- primeiro acesso: confirmar o que a gente ja sabe ----------
+@router.get("/primeiro-acesso", response_class=HTMLResponse)
+def primeiro_acesso(s: dict = Depends(exigir_login)):
+    c, u = s["clinica"], s["usuario"]
+    lead = c.get("lead") or {}
+    sabido = "".join(f'<li><span style="color:var(--txt2)">{r}:</span> {esc(lead[k])}</li>' for k, r in LEAD_CAMPOS
+                     if lead.get(k) and k != "nome")
+    bloco = (f'<div class="card"><h2>O que a gente já sabe</h2><ul style="margin:0 0 0 18px;font-size:14px;line-height:1.8">{sabido}</ul>'
+             '<p style="font-size:13px;color:var(--txt2);margin-top:8px">Endereço e horário já entraram em Sua clínica. '
+             'Você ajusta lá quando quiser.</p></div>') if sabido else ""
+    miolo = f"""{bloco}<form method="post" class="card">
+      <label>Nome da clínica</label><input type="text" name="clinica" required maxlength="120" value="{esc(c['nome'])}">
+      <label>Seu nome</label><input type="text" name="nome" required maxlength="80" value="{esc(u.get('nome', ''))}" autocomplete="name">
+      <label>E-mail (opcional, para o recibo)</label><input type="email" name="email" value="{esc(u.get('email_contato', ''))}" autocomplete="email">
+      <div style="margin-top:16px"><button class="btn" style="width:100%">Continuar</button></div></form>"""
+    return tela_publica("Bem-vindo", "Confira os dados da sua clínica. Depois é só pagar e conectar o WhatsApp.", miolo)
+
+
+@router.post("/primeiro-acesso")
+def primeiro_acesso_post(clinica: str = Form(""), nome: str = Form(""), email: str = Form(""), s: dict = Depends(exigir_login)):
+    c = obter_clinica(s["clinica"]["slug"])
+    u = obter_usuario(s["usuario"]["email"])
+    if clinica.strip():
+        c["nome"] = clinica.strip()[:120]
+    c.pop("confirmar_dados", None)
+    salvar_clinica(c)
+    u["nome"] = nome.strip()[:80] or u.get("nome", "")
+    if re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email.strip()):
+        u["email_contato"] = email.strip().lower()
+    salvar_usuario(u)
+    destino = "/painel" if situacao(c) == "ativa" else "/assinar"
+    return RedirectResponse(destino, status_code=303)
+
+
+# ---------- pagamento por Pix ou cartao (Checkout Pro do Mercado Pago) ----------
+# Cada pagamento aprovado libera o painel por DIAS do plano (padrao 30). O primeiro pode incluir a
+# taxa de instalacao. O aviso do Mercado Pago (webhook) ou a volta do pagamento liberam sozinhos e
+# criam o numero da clinica. external_reference = "aga-pag:<slug>:<aleatorio>".
+def valor_instalacao() -> float:
+    try:
+        v = float(str(obter_plano().get("instalacao", "") or 0).replace(",", "."))
+        return v if v > 0 else 0.0
+    except ValueError:
+        return 0.0
+
+
+def dias_periodo() -> int:
+    try:
+        return max(1, int(obter_plano().get("dias") or 30))
+    except ValueError:
+        return 30
+
+
+def periodo_txt() -> str:
+    d = dias_periodo()
+    return "por mês" if d == 30 else f"a cada {d} dias"
+
+
+def perto_de_vencer(c: dict, dias: int = 5) -> bool:
+    if not c.get("pago_ate") or (c.get("assinatura") or {}).get("status_mp") == "authorized":
+        return False
+    try:
+        return datetime.fromisoformat(c["pago_ate"]) - agora() < timedelta(days=dias)
+    except ValueError:
+        return False
+
+
+def slug_do_pagamento(d: dict) -> str | None:
+    ref = str(d.get("external_reference") or "")
+    return ref.split(":")[1] if ref.startswith("aga-pag:") and ref.count(":") >= 1 else None
+
+
+async def aplicar_pagamento(slug: str, d: dict) -> dict | None:
+    """Pagamento avulso do MP (Pix ou cartao). Aprovado: soma o periodo e, se e o primeiro, ativa tudo."""
+    c = obter_clinica(slug)
+    if not c:
+        return None
+    pid, status = str(d.get("id", "")), str(d.get("status", ""))
+    if status == "approved":
+        if not pid or not R.set(f"cl:pagamento:{pid}", slug, nx=True):
+            return c                                  # ja aplicado (o aviso e a volta chegam os dois)
+        antes = situacao(c)
+        inicio = agora()
+        try:
+            fim = datetime.fromisoformat(c.get("pago_ate") or "")
+            inicio = max(inicio, fim)
+        except ValueError:
+            pass
+        c["pago_ate"] = (inicio + timedelta(days=dias_periodo())).isoformat(timespec="seconds")
+        c["situacao"] = "ativa"
+        c["instalacao_paga"] = True
+        c.pop("pagamento_pend", None)
+        c["pagamentos"] = (c.get("pagamentos") or [])[-49:] + [{
+            "id": pid, "valor": d.get("transaction_amount"), "metodo": d.get("payment_type_id", ""),
+            "em": agora().isoformat(timespec="seconds")}]
+        salvar_clinica(c)
+        if antes != "ativa":
+            await ao_ativar(slug)
+    elif status in ("refunded", "charged_back") and R.get(f"cl:pagamento:{pid}") == slug:
+        c["situacao"], c["bot_ativo"] = "bloqueada", False
+        salvar_clinica(c)
+        await avisar_equipe_aga(f"O pagamento {pid} da {c['nome']} ficou {status} no Mercado Pago. O assistente dela foi desligado.",
+                                "Pagamento devolvido")
+    elif status in ("pending", "in_process", "authorized"):
+        c["pagamento_pend"] = {**(c.get("pagamento_pend") or {}), "status": status, "payment_id": pid}
+        salvar_clinica(c)
+    return obter_clinica(slug)
+
+
+@router.post("/pagar")
+async def pagar(s: dict = Depends(exigir_login)):
+    c = obter_clinica(s["clinica"]["slug"])
+    v = valor_plano()
+    if not v or not MP_TOKEN:
+        return RedirectResponse("/assinar?erro=" + quote("O pagamento ainda não está disponível."), status_code=303)
+    inst = 0.0 if c.get("instalacao_paga") else valor_instalacao()
+    total = round(v + inst, 2)
+    p = obter_plano()
+    ref = f"aga-pag:{c['slug']}:{secrets.token_hex(4)}"
+    corpo = {"items": [{"id": "aga-periodo", "title": f"{p.get('nome') or 'a gente assume'}: {dias_periodo()} dias"
+                        + (" e instalação" if inst else ""), "quantity": 1, "unit_price": total, "currency_id": "BRL"}],
+             "external_reference": ref, "notification_url": f"{BASE_URL}/webhook/mercadopago",
+             "back_urls": {k: f"{BASE_URL}/pagar/retorno" for k in ("success", "pending", "failure")},
+             "auto_return": "approved", "statement_descriptor": "AGENTEASSUME",
+             "payment_methods": {"excluded_payment_types": [{"id": "ticket"}]},   # sem boleto: so Pix e cartao
+             "metadata": {"slug": c["slug"]}}
+    email = (s["usuario"].get("email_contato") or s["usuario"].get("email") or "")
+    if "@" in email and not email.startswith("tel:"):
+        corpo["payer"] = {"email": email}
+    code, d = await mp("POST", "/checkout/preferences", corpo)
+    if code >= 300 or not d.get("id"):
+        print(f"MP preferencia {c['slug']}: {code} {str(d)[:300]}")
+        return RedirectResponse("/assinar?erro=" + quote("Não deu para abrir o pagamento. Tente de novo em instantes."), status_code=303)
+    c["pagamento_pend"] = {"pref_id": d["id"], "ref": ref, "valor": total, "em": agora().isoformat(timespec="seconds")}
+    salvar_clinica(c)
+    url = (d.get("sandbox_init_point") if MP_TOKEN.startswith("TEST-") else None) or d.get("init_point")
+    return RedirectResponse(url, status_code=303)
+
+
+@router.get("/pagar/retorno")
+async def pagar_retorno(request: Request, payment_id: str = "", collection_id: str = "", status: str = ""):
+    s = sessao_atual(request)
+    if not s:
+        return RedirectResponse("/entrar", status_code=303)
     c = s["clinica"]
+    pid = payment_id or collection_id
+    if pid and pid != "null" and MP_TOKEN:
+        code, d = await mp("GET", f"/v1/payments/{pid}")
+        if code == 200 and slug_do_pagamento(d) == c["slug"]:
+            c = await aplicar_pagamento(c["slug"], d) or c
+            status = d.get("status", status)
+        elif code != 200:
+            print(f"MP retorno pagamento {pid}: {code} {str(d)[:300]}")
+    if situacao(c) == "ativa" and not status.startswith(("rejected", "null")):
+        return RedirectResponse("/painel/whatsapp?pago=1", status_code=303)
+    if status in ("pending", "in_process"):
+        return RedirectResponse("/painel?msg=" + quote("Assim que o Pix cair, a gente libera sozinho. Pode fechar esta página."), status_code=303)
+    if status == "approved":
+        return RedirectResponse("/painel?msg=" + quote("Pagamento recebido. Em instantes a gente libera. Atualize esta página em 1 minuto."), status_code=303)
+    return RedirectResponse("/assinar?erro=" + quote("O pagamento não foi concluído. Tente de novo."), status_code=303)
+
+
+# ---------- conectar o WhatsApp: codigo no celular ou QR Code ----------
+async def pedir_conexao(c: dict, numero: str = "") -> dict:
+    """{'qr': data-url, 'codigo': 'ABCD1234'}; o que vier vazio nao deu."""
+    if evo_configurada(c):
+        return await conectar_evolution(c, numero)
+    if numero:
+        return await codigo_pareamento_zapi(c, numero)
+    try:
+        url, hd = _zapi(c, "qr-code/image")
+        async with httpx.AsyncClient(timeout=15) as http:
+            rq = await http.get(url, headers=hd)
+        val = rq.json().get("value", "") if rq.status_code < 300 else ""
+        return {"qr": val if str(val).startswith("data:image") else ""}
+    except Exception as e:
+        print(f"QR {c['slug']}: {e}")
+        return {}
+
+
+WA_JS = """<script>
+(function(){
+var b=document.getElementById('copiar');
+if(b)b.addEventListener('click',function(){var t=b.dataset.codigo;
+  if(navigator.clipboard)navigator.clipboard.writeText(t).then(function(){b.textContent='Copiado'});});
+setInterval(function(){fetch('/painel/whatsapp/estado',{credentials:'same-origin'}).then(function(r){return r.json()})
+  .then(function(d){if(d.estado==='conectado')location.href='/painel/whatsapp'}).catch(function(){})},5000);
+})();
+</script>"""
+
+
+@router.get("/painel/whatsapp/estado")
+async def painel_whatsapp_estado(s: dict = Depends(exigir_login)):
+    st = await status_conexao(obter_clinica(s["clinica"]["slug"]) or s["clinica"])
+    return {"estado": st["estado"]}
+
+
+@router.get("/painel/whatsapp", response_class=HTMLResponse)
+async def painel_whatsapp(modo: str = "", numero: str = "", pago: int = 0, s: dict = Depends(exigir_login)):
+    c = obter_clinica(s["clinica"]["slug"]) or s["clinica"]
     if situacao(c) != "ativa":
         return RedirectResponse("/assinar", status_code=303)
     R.delete(K(c["slug"], "zapi_status"))
     st = await status_conexao(c)
+    topo = '<div class="aviso">Pagamento confirmado. Agora é conectar o WhatsApp da clínica.</div>' if pago else ""
+    head, js = "", ""
     if st["estado"] == "conectado":
-        miolo = '<p><b>Pronto, o WhatsApp da clínica está conectado.</b></p><p style="margin-top:12px"><a class="btn" href="/painel">Ir para o painel</a></p>'
+        ligar = ("" if c.get("bot_ativo") else
+                 '<form method="post" action="/painel/assistente" style="margin-top:12px"><input type="hidden" name="ligar" value="1">'
+                 '<button class="btn lil" style="width:100%">Ligar o assistente agora</button></form>'
+                 '<p style="font-size:13px;color:var(--txt2);margin-top:10px">Quer ver antes como ele responde? '
+                 '<a href="/painel/experimentar">Simule uma conversa</a>.</p>')
+        miolo = f'<p><b>Pronto, o WhatsApp da clínica está conectado.</b></p>{ligar}<p style="margin-top:12px"><a href="/painel">Ir para o painel</a></p>'
     elif st["estado"] == "sem_config":
         miolo = f'<p>{esc(st["detalhe"])}</p>'
+        head = '<meta http-equiv="refresh" content="30">'
     else:
-        img = ""
-        try:
-            url, hd = _zapi(c, "qr-code/image")
-            async with httpx.AsyncClient(timeout=15) as http:
-                rq = await http.get(url, headers=hd)
-            val = rq.json().get("value", "") if rq.status_code < 300 else ""
-            if str(val).startswith("data:image"):
-                img = f'<img src="{esc(val)}" alt="QR Code" style="width:280px;max-width:100%;display:block;margin:12px auto">'
-        except Exception as e:
-            print(f"QR {c['slug']}: {e}")
-        miolo = (f"""<ol style="margin:0 0 0 18px;font-size:14px;line-height:1.8">
-          <li>No celular da clínica, abra o WhatsApp.</li><li>Toque em Mais opções (ou Configurações) e depois em Dispositivos conectados.</li>
-          <li>Toque em Conectar um dispositivo e aponte a câmera para o código abaixo.</li></ol>{img or '<p class="vazio">Não deu para gerar o código agora. Esta página tenta de novo sozinha.</p>'}
-          <p style="font-size:13px;color:var(--txt2);text-align:center">O código muda a cada poucos segundos. Esta página se atualiza sozinha.</p>""")
-    corpo = f'<div class="card" style="max-width:520px"><h2>Conectar o WhatsApp da clínica</h2>{miolo}</div>'
-    head = '<meta http-equiv="refresh" content="20">' if st["estado"] != "conectado" else ""
+        modo = "qr" if modo == "qr" else "codigo"
+        abas = (f'<div class="periodo" style="margin:0 0 14px"><a href="/painel/whatsapp?modo=codigo" class="{"ativo" if modo == "codigo" else ""}">Pelo celular</a>'
+                f'<a href="/painel/whatsapp?modo=qr" class="{"ativo" if modo == "qr" else ""}">Com QR Code</a></div>')
+        if modo == "codigo":
+            num = tel_br(numero)
+            res = await pedir_conexao(c, num) if num else {}
+            cod = res.get("codigo", "")
+            passos = ('<ol style="margin:12px 0 0 18px;font-size:14px;line-height:1.8">'
+                      '<li>No celular da clínica, abra o WhatsApp desse número.</li>'
+                      '<li>Android: toque nos três pontinhos. iPhone: toque em Configurações.</li>'
+                      '<li>Toque em <b>Dispositivos conectados</b> e depois em <b>Conectar dispositivo</b>.</li>'
+                      '<li>Embaixo da câmera, toque em <b>Conectar com número de telefone</b> e digite o código.</li></ol>')
+            if cod:
+                bonito = f"{cod[:4]}-{cod[4:]}" if len(cod) == 8 else cod
+                miolo = (f'<p style="font-size:14px;color:var(--txt2)">Código para o {esc(fmt_tel(num))}:</p>'
+                         f'<p class="mono" style="font-size:34px;font-weight:600;letter-spacing:4px;text-align:center;margin:10px 0">{esc(bonito)}</p>'
+                         f'<button type="button" id="copiar" class="btn sec" style="width:100%" data-codigo="{esc(cod)}">Copiar código</button>'
+                         f'{passos}<p style="font-size:13px;color:var(--txt2);margin-top:12px">O código vale por pouco tempo. '
+                         f'Se vencer, <a href="/painel/whatsapp?modo=codigo&numero={esc(num)}">gere outro</a>. '
+                         'Esta página percebe sozinha quando conectar.</p>')
+            else:
+                erro = ('<div class="aviso erro">Não deu para gerar o código agora. Confira o número e tente de novo, '
+                        'ou use o QR Code.</div>') if num else ""
+                pre = fmt_tel(numero or c.get("recepcao_tel", ""))
+                miolo = (f'{erro}<form method="get" action="/painel/whatsapp"><input type="hidden" name="modo" value="codigo">'
+                         '<label>Número do WhatsApp que vai atender os pacientes</label>'
+                         f'<input type="tel" name="numero" required inputmode="tel" autocomplete="tel" value="{esc(pre)}" placeholder="(51) 99999-8888">'
+                         '<div style="margin-top:14px"><button class="btn" style="width:100%">Gerar código</button></div></form>'
+                         '<p style="font-size:13px;color:var(--txt2);margin-top:12px">Você digita esse código no próprio WhatsApp. '
+                         'Não precisa de outra tela.</p>')
+        else:
+            res = await pedir_conexao(c)
+            img = (f'<img src="{esc(res["qr"])}" alt="QR Code" style="width:280px;max-width:100%;display:block;margin:12px auto">'
+                   if res.get("qr") else '<p class="vazio">Não deu para gerar o código agora. Esta página tenta de novo sozinha.</p>')
+            miolo = ('<ol style="margin:0 0 0 18px;font-size:14px;line-height:1.8">'
+                     '<li>No celular da clínica, abra o WhatsApp.</li>'
+                     '<li>Toque em Mais opções (ou Configurações) e depois em Dispositivos conectados.</li>'
+                     f'<li>Toque em Conectar um dispositivo e aponte a câmera para o código abaixo.</li></ol>{img}'
+                     '<p style="font-size:13px;color:var(--txt2);text-align:center">O código muda a cada poucos segundos. '
+                     'Esta página se atualiza sozinha.</p>')
+            head = '<meta http-equiv="refresh" content="25">'
+        miolo = abas + miolo
+        js = WA_JS
+    corpo = f'{topo}<div class="card" style="max-width:520px"><h2>Conectar o WhatsApp da clínica</h2>{miolo}</div>{js}'
     return html_resp(pagina("WhatsApp", corpo, s, "painel", head))
+
+
+@router.post("/admin/clinicas/{slug}/criar-evolution")
+async def admin_criar_evolution(slug: str, admin: str = Depends(exigir_admin)):
+    c = obter_clinica(slug)
+    if not c:
+        raise HTTPException(status_code=404)
+    res = await criar_instancia_evolution(slug)
+    msg = "Instância criada na Evolution." if res is True else f"Não deu: {res or 'falta EVOLUTION_URL e EVOLUTION_API_KEY'}"
+    return RedirectResponse(f"/admin/clinicas/{slug}?msg=" + quote(msg), status_code=303)
 
 
 @router.post("/admin/clinicas/{slug}/criar-zapi")
@@ -4097,7 +4850,7 @@ async def painel_experimentar_mais(s: dict = Depends(exigir_login)):
     ik = K(slug, "exp", "info")
     if not R.hget(ik, "pedido_cota_em"):
         R.hset(ik, "pedido_cota_em", agora().isoformat(timespec="seconds"))
-        donos = ", ".join(f"{u.get('nome') or ''} <{u['email']}>" for u in usuarios_da_clinica(slug))
+        donos = ", ".join(f"{u.get('nome') or ''} <{contato_usuario(u)}>" for u in usuarios_da_clinica(slug))
         await avisar_equipe_aga(
             f"{c['nome']} usou as {exp_limite(c)} mensagens de hoje experimentando o assistente e pediu mais.\n"
             f"Situação: {rotulo_situacao(c)}\nContato: {donos} / {fmt_tel(c.get('recepcao_tel', ''))}\n"
