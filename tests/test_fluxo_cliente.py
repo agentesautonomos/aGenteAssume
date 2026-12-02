@@ -188,6 +188,22 @@ def test_conta_antiga_de_email_entra_pelo_whatsapp_de_avisos(cliente, fora):
     assert CL.usuario_por_tel(TEL)["email"] == "dona@antiga.com"
 
 
+def test_desvincular_numero_da_conta_antiga(cliente, fora):
+    CL.salvar_clinica({"slug": "antiga", "nome": "Antiga", "situacao": "ativa", "recepcao_tel": "51988887777",
+                       "webhook_chave": "k"})
+    CL.salvar_usuario({"email": "dona@antiga.com", "nome": "Dona", "slug": "antiga", "hash": "x"})
+    entrar(cliente, fora)
+    assert CL.tels_da_clinica("antiga") == [(TEL, "dona@antiga.com")]
+    html = CL.asyncio.run(CL.admin_clinica("antiga", admin="a")).body.decode()
+    assert "Desvincular" in html and "(51) 98888-7777" in html
+    CL.asyncio.run(CL.admin_desvincular_tel("antiga", tel=TEL, admin="a"))
+    assert CL.usuario_por_tel(TEL) is None and CL.tels_da_clinica("antiga") == []
+    cliente.cookies.clear()
+    CL.R.set(f"historico:{TEL}", "[]")                                           # ele conversou com o numero de vendas
+    assert entrar(cliente, fora).headers["location"] == "/primeiro-acesso"     # agora nasce conta nova
+    assert CL.usuario_por_tel(TEL)["email"] == f"tel:{TEL}"
+
+
 def test_muitos_codigos_pedidos(cliente, fora, ambiente):
     lead_que_conversou(ambiente)
     for _ in range(3):
