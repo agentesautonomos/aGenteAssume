@@ -3818,9 +3818,11 @@ def redefinir_post(t: str = Form(""), senha: str = Form("")):
 
 # ---------- assinatura no Mercado Pago (preapproval sem plano) ----------
 async def mp(metodo: str, caminho: str, corpo: dict | None = None) -> tuple[int, dict]:
+    hd = {"Authorization": f"Bearer {MP_TOKEN}"}
+    if metodo == "POST":
+        hd["X-Idempotency-Key"] = secrets.token_hex(16)     # o /v1/payments exige
     async with httpx.AsyncClient(timeout=20) as http:
-        r_ = await http.request(metodo, f"https://api.mercadopago.com{caminho}", json=corpo,
-                                headers={"Authorization": f"Bearer {MP_TOKEN}"})
+        r_ = await http.request(metodo, f"https://api.mercadopago.com{caminho}", json=corpo, headers=hd)
     try:
         return r_.status_code, r_.json()
     except Exception:
@@ -4072,16 +4074,17 @@ async def assinar(request: Request, erro: str = "", s: dict = Depends(exigir_log
         pend = c.get("pagamento_pend") or {}
         aviso_pend = ('<div class="aviso">Você começou um pagamento que ainda não caiu. Se pagou por Pix, '
                       'a gente libera sozinho assim que cair.</div>') if pend.get("status") in ("pending", "in_process") else ""
-        debito = ("" if inst or c.get("pago_ate") else
-                  '<form method="post" action="/assinar" style="margin-top:10px"><button class="btn sec" style="width:100%">'
-                  'Prefiro débito automático no cartão</button></form>')
+        email = email_pagador(s)
+        campo_email = ("" if email else
+                       '<label>E-mail para o recibo</label><input type="email" name="email" required autocomplete="email">')
+        cartao = html_cartao(v + inst, email)
         miolo = f"""{aviso_pend}<div class="card">
           <p class="mono" style="font-size:28px;font-weight:600">{fmt_reais(v)}<span style="font-size:14px;color:var(--txt2)"> {periodo_txt()}</span></p>
           {linha_inst}
           <p style="color:var(--txt2);font-size:14px;margin:6px 0 14px">Tudo incluído: o assistente no WhatsApp da clínica e o painel.
-          Pix ou cartão pelo Mercado Pago. Sem fidelidade.</p>
-          <form method="post" action="/pagar"><button class="btn" style="width:100%">Pagar com Pix ou cartão</button></form>
-          {debito}</div>"""
+          Sem fidelidade.</p>
+          <form method="post" action="/pagar/pix">{campo_email}<div style="margin-top:10px"><button class="btn" style="width:100%">Pagar com Pix</button></div></form>
+          </div>{('<div class="card"><h2>Ou no cartão</h2>' + cartao + '</div>') if cartao else ''}"""
     if periodo_vencido(c):
         sub = "O período pago acabou. Pague o próximo para o assistente voltar a responder."
     elif situacao(c) == "bloqueada":
@@ -4554,6 +4557,167 @@ async def pagar(s: dict = Depends(exigir_login)):
     salvar_clinica(c)
     url = (d.get("sandbox_init_point") if MP_TOKEN.startswith("TEST-") else None) or d.get("init_point")
     return RedirectResponse(url, status_code=303)
+
+
+# ---------- checkout transparente: Pix e cartao dentro do nosso site ----------
+# Pix: POST /v1/payments (payment_method_id=pix) e mostramos o QR Code e o copia e cola aqui.
+# Cartao: Card Payment Brick do Mercado Pago embutido na pagina (precisa da Public Key) e o
+# servidor cria o pagamento com o token do cartao. O valor sai sempre do servidor, nunca do navegador.
+MP_PUBLIC_KEY = os.environ.get("CLINICA_MP_PUBLIC_KEY") or os.environ.get("MP_PUBLIC_KEY", "")
+RE_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def cobranca(c: dict) -> tuple[float, str]:
+    """(valor, descricao) do proximo pagamento desta clinica."""
+    v = valor_plano() or 0.0
+    inst = 0.0 if c.get("instalacao_paga") else valor_instalacao()
+    p = obter_plano()
+    return round(v + inst, 2), f"{p.get('nome') or 'a gente assume'}: {dias_periodo()} dias" + (" e instalação" if inst else "")
+
+
+def email_pagador(s: dict) -> str:
+    u = s["usuario"]
+    e = u.get("email_contato") or ("" if u.get("email", "").startswith("tel:") else u.get("email", ""))
+    return e if RE_EMAIL.match(e or "") else ""
+
+
+def _corpo_pagamento(c: dict, valor: float, desc: str) -> dict:
+    return {"transaction_amount": valor, "description": desc,
+            "external_reference": f"aga-pag:{c['slug']}:{secrets.token_hex(4)}",
+            "notification_url": f"{BASE_URL}/webhook/mercadopago", "statement_descriptor": "AGENTEASSUME",
+            "metadata": {"slug": c["slug"]}}
+
+
+PAG_JS = """<script>
+(function(){
+var b=document.getElementById('copiar');
+if(b)b.addEventListener('click',function(){var t=document.getElementById('pixcod');t.select();
+  if(navigator.clipboard)navigator.clipboard.writeText(t.value);b.textContent='Copiado'});
+var esperar=document.body.dataset.esperar;
+if(esperar)setInterval(function(){fetch('/pagar/estado',{credentials:'same-origin'}).then(function(r){return r.json()})
+  .then(function(d){if(d.ativa)location.href='/painel/whatsapp?pago=1'}).catch(function(){})},4000);
+})();
+</script>"""
+
+
+@router.post("/pagar/pix")
+async def pagar_pix(email: str = Form(""), s: dict = Depends(exigir_login)):
+    c = obter_clinica(s["clinica"]["slug"])
+    valor, desc = cobranca(c)
+    email = (email or email_pagador(s)).strip().lower()
+    if not valor or not MP_TOKEN:
+        return RedirectResponse("/assinar?erro=" + quote("O pagamento ainda não está disponível."), status_code=303)
+    if not RE_EMAIL.match(email):
+        return RedirectResponse("/assinar?erro=" + quote("Coloque um e-mail para o recibo do Pix."), status_code=303)
+    u = obter_usuario(s["usuario"]["email"])
+    if u and not u.get("email_contato") and u["email"].startswith("tel:"):
+        u["email_contato"] = email
+        salvar_usuario(u)
+    corpo = {**_corpo_pagamento(c, valor, desc), "payment_method_id": "pix",
+             "payer": {"email": email, "first_name": (s["usuario"].get("nome") or c["nome"])[:60]},
+             "date_of_expiration": (agora() + timedelta(minutes=30)).isoformat(timespec="milliseconds")}
+    code, d = await mp("POST", "/v1/payments", corpo)
+    tx = ((d.get("point_of_interaction") or {}).get("transaction_data") or {})
+    if code >= 300 or not tx.get("qr_code"):
+        print(f"MP pix {c['slug']}: {code} {str(d)[:400]}")
+        return RedirectResponse("/assinar?erro=" + quote("Não deu para gerar o Pix agora. Tente de novo em instantes."), status_code=303)
+    c["pix"] = {"id": str(d.get("id")), "qr": tx["qr_code"], "qr64": tx.get("qr_code_base64", ""), "valor": valor,
+                "expira": corpo["date_of_expiration"]}
+    c["pagamento_pend"] = {"status": "pending", "payment_id": str(d.get("id")), "valor": valor}
+    salvar_clinica(c)
+    return RedirectResponse("/pagar/pix", status_code=303)
+
+
+@router.get("/pagar/pix", response_class=HTMLResponse)
+def pagar_pix_tela(s: dict = Depends(exigir_login)):
+    c = obter_clinica(s["clinica"]["slug"])
+    px = c.get("pix") or {}
+    if situacao(c) == "ativa" and not perto_de_vencer(c):
+        return RedirectResponse("/painel/whatsapp?pago=1", status_code=303)
+    if not px.get("qr"):
+        return RedirectResponse("/assinar", status_code=303)
+    img = (f'<img src="data:image/png;base64,{esc(px["qr64"])}" alt="QR Code do Pix" '
+           'style="width:240px;max-width:100%;display:block;margin:8px auto">') if px.get("qr64") else ""
+    miolo = f"""<div class="card">
+      <p class="mono" style="font-size:26px;font-weight:600;text-align:center">{fmt_reais(px.get('valor') or 0)}</p>
+      <p style="font-size:14px;margin:10px 0 6px"><b>No celular:</b> copie o código abaixo, abra o app do seu banco, escolha Pix e depois "Pix copia e cola".</p>
+      <textarea id="pixcod" readonly rows="3" class="mono" style="width:100%;font-size:12px">{esc(px['qr'])}</textarea>
+      <button type="button" id="copiar" class="btn" style="width:100%;margin-top:8px">Copiar código do Pix</button>
+      <p style="font-size:14px;margin:14px 0 0"><b>No computador:</b> aponte a câmera do app do banco para o QR Code.</p>{img}
+      <p style="font-size:13px;color:var(--txt2);text-align:center">Vale por 30 minutos. Assim que o Pix cair, esta página muda sozinha.</p></div>
+      <p style="font-size:14px"><a href="/assinar">Voltar</a></p>"""
+    corpo = f"""<div class="login"><p class="mono" style="font-size:12px;color:var(--txt2);margin-bottom:8px">a gente assume</p>
+      <h1>Pague com Pix</h1>{miolo}</div>{PAG_JS}"""
+    return html_resp(pagina("Pix", corpo).replace("<body ", '<body data-esperar="1" ', 1))
+
+
+@router.get("/pagar/estado")
+async def pagar_estado(s: dict = Depends(exigir_login)):
+    """A tela do Pix pergunta aqui. Se o aviso do Mercado Pago atrasar, a gente confere direto (no maximo a cada 10 s)."""
+    c = obter_clinica(s["clinica"]["slug"])
+    pid = (c.get("pagamento_pend") or {}).get("payment_id")
+    if situacao(c) != "ativa" and pid and MP_TOKEN and R.set(K(c["slug"], "pag_conferido"), "1", nx=True, ex=10):
+        code, d = await mp("GET", f"/v1/payments/{pid}")
+        if code == 200 and slug_do_pagamento(d) == c["slug"]:
+            c = await aplicar_pagamento(c["slug"], d) or c
+    return {"ativa": situacao(c) == "ativa" and bool(c.get("pago_ate") or c.get("assinatura"))}
+
+
+@router.post("/pagar/cartao")
+async def pagar_cartao(request: Request, s: dict = Depends(exigir_login)):
+    c = obter_clinica(s["clinica"]["slug"])
+    valor, desc = cobranca(c)
+    try:
+        f = await request.json()
+    except Exception:
+        f = {}
+    payer = f.get("payer") or {}
+    email = str(payer.get("email") or email_pagador(s)).strip().lower()
+    if not valor or not MP_TOKEN or not f.get("token") or not RE_EMAIL.match(email):
+        return {"ok": False, "erro": "Confira os dados do cartão e o e-mail."}
+    corpo = {**_corpo_pagamento(c, valor, desc), "token": f["token"], "installments": int(f.get("installments") or 1),
+             "payment_method_id": f.get("payment_method_id"), "payer": {"email": email}}
+    if f.get("issuer_id"):
+        corpo["issuer_id"] = f["issuer_id"]
+    ident = payer.get("identification") or {}
+    if ident.get("number"):
+        corpo["payer"]["identification"] = {"type": ident.get("type") or "CPF", "number": so_digitos(ident["number"])}
+    code, d = await mp("POST", "/v1/payments", corpo)
+    if code >= 300:
+        print(f"MP cartao {c['slug']}: {code} {str(d)[:400]}")
+        return {"ok": False, "erro": "O Mercado Pago não aceitou o pagamento. Confira os dados e tente de novo."}
+    c = await aplicar_pagamento(c["slug"], d) or c
+    st = d.get("status")
+    if st == "approved":
+        return {"ok": True, "ir": "/painel/whatsapp?pago=1"}
+    if st in ("in_process", "pending"):
+        return {"ok": True, "ir": "/painel?msg=" + quote("O cartão está em análise. Assim que aprovar, a gente libera sozinho.")}
+    motivos = {"cc_rejected_insufficient_amount": "Saldo ou limite insuficiente.",
+               "cc_rejected_bad_filled_security_code": "Código de segurança errado.",
+               "cc_rejected_bad_filled_date": "Data de validade errada.",
+               "cc_rejected_bad_filled_card_number": "Número do cartão errado.",
+               "cc_rejected_call_for_authorize": "O banco pediu para você autorizar o pagamento. Ligue para ele e tente de novo."}
+    return {"ok": False, "erro": "Cartão recusado. " + motivos.get(d.get("status_detail", ""), "Tente outro cartão ou o Pix.")}
+
+
+def html_cartao(valor: float, email: str) -> str:
+    if not MP_PUBLIC_KEY:
+        return ""
+    return f"""<div id="cartao-box" style="margin-top:12px"></div><div id="cartao-erro" class="aviso erro" style="display:none"></div>
+<script src="https://sdk.mercadopago.com/js/v2"></script>
+<script>
+(function(){{
+var mp=new MercadoPago({json.dumps(MP_PUBLIC_KEY)},{{locale:'pt-BR'}});
+mp.bricks().create('cardPayment','cartao-box',{{
+  initialization:{{amount:{valor:.2f},payer:{{email:{json.dumps(email)}}}}},
+  customization:{{paymentMethods:{{maxInstallments:1}},visual:{{style:{{theme:'default',customVariables:{{baseColor:'#10203A'}}}}}}}},
+  callbacks:{{onReady:function(){{}},onError:function(e){{console.log(e)}},
+    onSubmit:function(dados){{return fetch('/pagar/cartao',{{method:'POST',credentials:'same-origin',
+      headers:{{'Content-Type':'application/json'}},body:JSON.stringify(dados)}}).then(function(r){{return r.json()}})
+      .then(function(d){{if(d.ok){{location.href=d.ir;return}}var e=document.getElementById('cartao-erro');
+        e.textContent=d.erro;e.style.display='block';throw new Error(d.erro)}})}}}}}});
+}})();
+</script>"""
 
 
 @router.get("/pagar/retorno")
