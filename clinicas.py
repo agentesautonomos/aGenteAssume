@@ -4203,6 +4203,83 @@ def criar_conta_por_tel(tel: str) -> dict:
     return u
 
 
+# ---------- o que o dentista contou na conversa de vendas vira "Sua clinica" ----------
+DA_CONVERSA_CAMPOS = (("funcionamento", "Horário"), ("endereco", "Endereço"), ("convenios", "Convênios"),
+                      ("pagamento", "Formas de pagamento"), ("extra", "Serviços, preços e regras"))
+
+
+def conversa_de_vendas(tel: str, n: int = 80) -> str:
+    """Texto da conversa com o numero de vendas (historico:<tel>), do ponto de vista do dentista."""
+    for v in variantes_tel(tel):
+        try:
+            hist = json.loads(R.get(f"historico:{v}") or "[]")
+        except ValueError:
+            hist = []
+        if hist:
+            linhas = []
+            for m in hist[-n:]:
+                c = m.get("content", "")
+                if isinstance(c, list):
+                    c = " ".join(b.get("text", "") for b in c if isinstance(b, dict))
+                quem = "DENTISTA" if m.get("role") == "user" else "A GENTE ASSUME"
+                linhas.append(f"{quem}: {str(c)[:1500]}")
+            return "\n".join(linhas)
+    return ""
+
+
+def extrair_da_conversa(conversa: str) -> dict:
+    """Pede a IA so o que o dentista afirmou sobre a PROPRIA clinica. Devolve {} se nada."""
+    if not conversa.strip() or not os.environ.get("ANTHROPIC_API_KEY"):
+        return {}
+    pedido = f"""Abaixo está a conversa de WhatsApp entre a "a gente assume" e o dono de uma clínica (DENTISTA).
+Em parte da conversa o dentista pode fingir ser um paciente para experimentar o atendimento: o que ele diz como paciente NÃO vale.
+Os preços e exemplos ditos pela "A GENTE ASSUME" também NÃO valem, a não ser que o dentista confirme que são os dele.
+
+Extraia só o que o dentista afirmou sobre a própria clínica. Campo sem informação clara: string vazia ou lista vazia. Não invente.
+Responda só com JSON neste formato:
+{{"funcionamento": "dias e horários de atendimento",
+  "endereco": "endereço",
+  "convenios": "convênios aceitos",
+  "pagamento": "formas de pagamento",
+  "extra": "serviços oferecidos, preços e regras que o dentista contou, em frases curtas",
+  "profissionais": [{{"nome": "Dra. Fulana", "especialidades": "Ortodontia"}}]}}
+
+CONVERSA:
+{conversa[-24000:]}"""
+    try:
+        d = _ia_aux(pedido, "cl:tokens_extracao", max_tokens=900)
+    except Exception as e:
+        print(f"EXTRACAO conversa erro: {type(e).__name__}: {e}")
+        return {}
+    out = {k: str(d.get(k) or "").strip()[:1500] for k, _ in DA_CONVERSA_CAMPOS if str(d.get(k) or "").strip()}
+    profs = [p for p in (d.get("profissionais") or []) if isinstance(p, dict) and str(p.get("nome") or "").strip()]
+    if profs:
+        out["profissionais"] = [{"nome": str(p["nome"]).strip()[:80],
+                                 "especialidades": str(p.get("especialidades") or "").strip()[:200]} for p in profs[:10]]
+    return out
+
+
+def preencher_da_conversa(slug: str, tel: str) -> dict:
+    """Leva para "Sua clinica" o que o dentista contou na conversa. O que ele disse vale mais que o que veio da captacao."""
+    achado = extrair_da_conversa(conversa_de_vendas(tel))
+    if not achado:
+        return {}
+    conf = obter_conf(slug)
+    for k, _ in DA_CONVERSA_CAMPOS:
+        if achado.get(k):
+            conf[k] = achado[k]
+    if achado.get("profissionais") and not conf.get("profissionais"):
+        conf["profissionais"] = [{"id": secrets.token_hex(4), "nome": p["nome"], "especialidades": p["especialidades"],
+                                  "convenios": "", "agenda": {"dias": {}, "duracao": 30}} for p in achado["profissionais"]]
+    conf["atualizado_por"] = "conversa no WhatsApp"
+    salvar_conf(slug, conf)
+    c = obter_clinica(slug)
+    if c:
+        c["da_conversa"] = achado
+        salvar_clinica(c)
+    return achado
+
+
 @router.post("/entrar/whatsapp")
 async def entrar_whatsapp(request: Request, tel: str = Form("")):
     t = tel_br(tel)
@@ -4280,6 +4357,10 @@ async def entrar_codigo_post(t: str = Form(""), codigo: str = Form("")):
             return RedirectResponse("/entrar?erro=" + quote("Essa conta está desativada. Fale com a gente no WhatsApp."), status_code=303)
     else:
         u = criar_conta_por_tel(tel)
+        try:
+            await asyncio.wait_for(asyncio.to_thread(preencher_da_conversa, u["slug"], tel), timeout=40)
+        except Exception as e:
+            print(f"EXTRACAO {u['slug']}: {type(e).__name__}: {e}")
     marcar_etapa(u["slug"], "entrou")
     destino = "/primeiro-acesso" if (obter_clinica(u["slug"]) or {}).get("confirmar_dados") else "/painel"
     return _cookie_login(RedirectResponse(destino, status_code=303), u["email"])
@@ -4292,8 +4373,14 @@ def primeiro_acesso(s: dict = Depends(exigir_login)):
     lead = c.get("lead") or {}
     sabido = "".join(f'<li><span style="color:var(--txt2)">{r}:</span> {esc(lead[k])}</li>' for k, r in LEAD_CAMPOS
                      if lead.get(k) and k != "nome")
+    conv_txt = c.get("da_conversa") or {}
+    sabido += "".join(f'<li><span style="color:var(--txt2)">{r}:</span> {esc(conv_txt[k])}</li>' for k, r in DA_CONVERSA_CAMPOS
+                      if conv_txt.get(k))
+    if conv_txt.get("profissionais"):
+        sabido += ('<li><span style="color:var(--txt2)">Profissionais:</span> '
+                   + esc(", ".join(p["nome"] for p in conv_txt["profissionais"])) + '</li>')
     bloco = (f'<div class="card"><h2>O que a gente já sabe</h2><ul style="margin:0 0 0 18px;font-size:14px;line-height:1.8">{sabido}</ul>'
-             '<p style="font-size:13px;color:var(--txt2);margin-top:8px">Endereço e horário já entraram em Sua clínica. '
+             '<p style="font-size:13px;color:var(--txt2);margin-top:8px">Isso já entrou em Sua clínica, que é o que o assistente usa para responder. '
              'Você ajusta lá quando quiser.</p></div>') if sabido else ""
     miolo = f"""{bloco}<form method="post" class="card">
       <label>Nome da clínica</label><input type="text" name="clinica" required maxlength="120" value="{esc(c['nome'])}">
