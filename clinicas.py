@@ -2058,6 +2058,12 @@ document.querySelectorAll('.faixa[data-id]').forEach(function(f){
   if(ler('faixa:'+f.dataset.id))f.classList.add('fechada');
   var x=f.querySelector('.x');if(x)x.addEventListener('click',function(){f.classList.add('fechada');guardar('faixa:'+f.dataset.id,'1')});});
 document.addEventListener('click',function(e){document.querySelectorAll('details.mais[open],.baixo details[open]').forEach(function(d){if(!d.contains(e.target))d.removeAttribute('open')})});
+function telFmt(v){var d=v.replace(/[^0-9]/g,'');if(d.length>11&&d.indexOf('55')===0)d=d.slice(2);d=d.slice(0,11);
+  if(d.length<3)return d.length?'('+d:'';var r='('+d.slice(0,2)+') ';var n=d.slice(2);
+  if(n.length>4)return r+(d.length===11?n.slice(0,5)+'-'+n.slice(5):n.slice(0,4)+'-'+n.slice(4));return r+n;}
+document.querySelectorAll('input[type=tel]').forEach(function(i){
+  var f=function(){var p=i.value.length===i.selectionStart;var v=telFmt(i.value);if(v!==i.value){i.value=v;if(p)i.setSelectionRange(v.length,v.length)}};
+  i.addEventListener('input',function(e){if(e.inputType&&e.inputType.indexOf('delete')===0)return;f()});i.addEventListener('blur',f);f();});
 var fo=document.querySelector('.folha');
 if(fo){document.body.classList.add('travado');var sai=fo.querySelector('.fechar');
   document.addEventListener('keydown',function(e){if(e.key==='Escape'&&sai)location.href=sai.href});
