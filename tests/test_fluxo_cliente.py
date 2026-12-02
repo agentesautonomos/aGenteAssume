@@ -72,6 +72,7 @@ def fora(monkeypatch):
     monkeypatch.setenv("EVOLUTION_URL", "https://evo.exemplo")
     monkeypatch.setenv("EVOLUTION_API_KEY", "chave")
     monkeypatch.delenv("CLINICA_PROVEDOR", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)      # sem IA, a nao ser no teste que pede
     CL.R.set("cl:plano", json.dumps({"nome": "a gente assume", "valor": "497", "instalacao": "300", "dias": "30"}))
     return f
 
@@ -132,6 +133,30 @@ def test_lead_entra_e_a_conta_nasce_com_o_que_ele_contou(cliente, fora, ambiente
     cliente.cookies.clear()
     assert entrar(cliente, fora).headers["location"] == "/painel"
     assert len(CL.listar_clinicas()) == 1
+
+
+def test_o_que_ele_contou_na_conversa_vai_para_sua_clinica(cliente, fora, ambiente, monkeypatch):
+    lead_que_conversou(ambiente)
+    ambiente.set(f"historico:{TEL}", json.dumps([
+        {"role": "assistant", "content": "Clareamento custa R$ 450"},
+        {"role": "user", "content": "Aqui atendemos de segunda a sábado, 9h às 19h. Aceitamos Amil Dental. Sou a Dra. Bia, ortodontista."}]))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    pedidos = []
+
+    def ia(pedido, chave, max_tokens=400):
+        pedidos.append(pedido)
+        return {"funcionamento": "Seg a sáb 9h-19h", "convenios": "Amil Dental", "endereco": "",
+                "profissionais": [{"nome": "Dra. Bia", "especialidades": "Ortodontia"}]}
+    monkeypatch.setattr(CL, "_ia_aux", ia)
+    entrar(cliente, fora)
+    assert "DENTISTA: Aqui atendemos" in pedidos[0] and "fingir ser um paciente" in pedidos[0]
+    slug = CL.usuario_por_tel(TEL)["slug"]
+    conf = CL.obter_conf(slug)
+    assert conf["funcionamento"] == "Seg a sáb 9h-19h" and conf["convenios"] == "Amil Dental"
+    assert conf["endereco"] == "Rua A, 10"           # a conversa nao disse: fica o da captacao
+    assert conf["profissionais"][0]["nome"] == "Dra. Bia" and conf["profissionais"][0]["id"]
+    tela = cliente.get("/primeiro-acesso").text
+    assert "Amil Dental" in tela and "Dra. Bia" in tela
 
 
 def test_numero_sem_o_9_acha_a_mesma_conta(cliente, fora, ambiente):
