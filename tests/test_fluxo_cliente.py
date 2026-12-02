@@ -47,6 +47,18 @@ def fora(monkeypatch):
         if caminho.startswith("/v1/payments/"):
             pid = caminho.rsplit("/", 1)[1]
             return (200, f.pagamentos[pid]) if pid in f.pagamentos else (404, {})
+        if caminho == "/v1/payments" and corpo.get("payment_method_id") == "pix":
+            slug = corpo["external_reference"].split(":")[1]
+            f.pagamentos["pix1"] = {"id": "pix1", "status": "pending", "external_reference": corpo["external_reference"],
+                                    "transaction_amount": corpo["transaction_amount"]}
+            return 201, {"id": "pix1", "status": "pending", "point_of_interaction": {"transaction_data": {
+                "qr_code": "00020126PIXCOPIAECOLA", "qr_code_base64": "iVBORpix"}}}
+        if caminho == "/v1/payments":
+            ok = corpo["token"] == "tok-bom"
+            d = {"id": "card1", "status": "approved" if ok else "rejected",
+                 "status_detail": "" if ok else "cc_rejected_insufficient_amount",
+                 "external_reference": corpo["external_reference"], "transaction_amount": corpo["transaction_amount"]}
+            return 201, d
         return 404, {}
 
     async def evo(metodo, caminho, corpo=None, timeout=20):
@@ -223,7 +235,7 @@ def test_pagar_pix_ativa_cria_evolution_e_manda_link(cliente, fora, ambiente):
     entrar(cliente, fora)
     slug = CL.usuario_por_tel(TEL)["slug"]
     tela = cliente.get("/assinar").text
-    assert "Pix ou cartão" in tela and "R$ 300,00 de instalação" in tela and "R$ 797,00" in tela
+    assert "Pagar com Pix" in tela and "R$ 300,00 de instalação" in tela and "R$ 797,00" in tela
     r = cliente.post("/pagar")
     assert r.headers["location"] == "https://mp.exemplo/pagar"
     corpo = fora.mp[-1][2]
@@ -333,3 +345,42 @@ def test_clinica_vencida_nao_responde(cliente, fora, ambiente, monkeypatch):
     monkeypatch.setattr(CL, "agendar_resposta", lambda slug, tel: respondidas.append(tel))
     cliente.post("/webhook/clinica/sf/k", json=evo_msg("Oi"))
     assert respondidas == []
+
+
+def test_pix_transparente_dentro_do_site(cliente, fora, ambiente):
+    lead_que_conversou(ambiente)
+    entrar(cliente, fora)
+    slug = CL.usuario_por_tel(TEL)["slug"]
+    assert 'name="email"' in cliente.get("/assinar").text          # entrou pelo WhatsApp: pede e-mail para o recibo
+    r = cliente.post("/pagar/pix", data={"email": "bia@x.com"})
+    assert r.headers["location"] == "/pagar/pix"
+    corpo = fora.mp[-1][2]
+    assert corpo["payment_method_id"] == "pix" and corpo["transaction_amount"] == 797.0
+    assert corpo["payer"]["email"] == "bia@x.com" and corpo["external_reference"].startswith(f"aga-pag:{slug}:")
+    tela = cliente.get("/pagar/pix").text
+    assert "00020126PIXCOPIAECOLA" in tela and "data:image/png;base64,iVBORpix" in tela and 'data-esperar="1"' in tela
+    assert cliente.get("/pagar/estado").json() == {"ativa": False}
+    fora.pagamentos["pix1"]["status"] = "approved"
+    ambiente.delete(f"cl:{slug}:pag_conferido")
+    assert cliente.get("/pagar/estado").json() == {"ativa": True}       # conferiu direto no Mercado Pago
+    assert CL.obter_clinica(slug)["evo_instance"] == f"aga-{slug}"
+
+
+def test_cartao_transparente(cliente, fora, ambiente, monkeypatch):
+    monkeypatch.setattr(CL, "MP_PUBLIC_KEY", "APP_USR-publica")
+    lead_que_conversou(ambiente)
+    entrar(cliente, fora)
+    slug = CL.usuario_por_tel(TEL)["slug"]
+    tela = cliente.get("/assinar").text
+    assert "cardPayment" in tela and "APP_USR-publica" in tela
+    ruim = cliente.post("/pagar/cartao", json={"token": "tok-ruim", "payment_method_id": "visa", "installments": 1,
+                                               "transaction_amount": 1, "payer": {"email": "bia@x.com"}}).json()
+    assert ruim["ok"] is False and "Saldo ou limite" in ruim["erro"]
+    bom = cliente.post("/pagar/cartao", json={"token": "tok-bom", "payment_method_id": "visa", "installments": 1,
+                                              "transaction_amount": 1, "payer": {"email": "bia@x.com",
+                                              "identification": {"type": "CPF", "number": "123.456.789-09"}}}).json()
+    assert bom == {"ok": True, "ir": "/painel/whatsapp?pago=1"}
+    corpo = fora.mp[-1][2]
+    assert corpo["transaction_amount"] == 797.0                       # o valor vem do servidor, nao do navegador
+    assert corpo["payer"]["identification"]["number"] == "12345678909"
+    assert CL.situacao(CL.obter_clinica(slug)) == "ativa"

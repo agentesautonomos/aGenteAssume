@@ -1240,6 +1240,7 @@ def base_html(titulo: str, conteudo: str, pagina_ativa: str = "") -> str:
     nav = {
         "usuarios":    ("Usuarios",    "/admin"),
         "leads":       ("Leads",       "/admin/leads"),
+        "clinicas":    ("Clínicas",    "/admin/clinicas"),
         "assinaturas": ("Assinaturas", "/admin/assinaturas"),
         "agenda":      ("Agenda",      "/admin/agenda"),
         "consultas":   ("Consultas",   "/admin/consultas"),
