@@ -2281,12 +2281,13 @@ async def painel(request: Request, p: int = 7, msg: str = "", s: dict = Depends(
     slug = c["slug"]
     p = p if p in (1, 7, 30) else 7
     st = await status_conexao(c) if situacao(c) == "ativa" else {
-        "estado": "sem_config", "detalhe": "Assim que você assinar, a gente prepara o número da sua clínica (em até 24 horas)."}
+        "estado": "sem_config", "detalhe": "O número continua guardado. O assistente volta a responder assim que o pagamento cair."
+        if c.get("aviso_pago_enviado") else "Assim que você assinar, a gente prepara o número da sua clínica (em até 24 horas)."}
     est = estatisticas(slug, p)
     ponto = {"conectado": "p-ok", "desconectado": "p-mal", "erro": "p-mal"}.get(st["estado"], "p-off")
     titulo_con = {"conectado": "Conectado", "desconectado": "Desconectado",
                   "erro": "Sem resposta", "sem_config": "Em preparação" if situacao(c) == "ativa" else "Aguardando assinatura"}[st["estado"]]
-    ligado = bool(c.get("bot_ativo"))
+    ligado = bool(c.get("bot_ativo")) and situacao(c) == "ativa"
     aviso = f'<div class="aviso">{esc(msg)}</div>' if msg else ""
     periodos = "".join(f'<a href="/painel?p={d}" class="{"ativo" if d == p else ""}">{t}</a>'
                        for d, t in ((1, "Hoje"), (7, "7 dias"), (30, "30 dias")))
@@ -3355,6 +3356,7 @@ async def admin_clinica(slug: str, msg: str = "", admin: str = Depends(exigir_ad
       {('Pago até ' + esc(c['pago_ate'][:10]) + '.') if c.get('pago_ate') else ''}
       {('Etapas: ' + ', '.join(esc(k) + ' ' + esc(v[:10]) for k, v in (c.get('etapas') or {}).items())) if c.get('etapas') else ''}</p>
     </div>
+    {html_assinatura_card(c)}
     {html_exp_admin(c)}
     <div class="card"><h2>Teste sem Mercado Pago</h2>
       {('<p style="font-size:14px">Pagamento simulado ativo. O painel está liberado como se a clínica tivesse pago.</p>'
@@ -3461,6 +3463,168 @@ async def admin_simular_desfazer(slug: str, admin: str = Depends(exigir_admin)):
     c["bot_ativo"] = False
     salvar_clinica(c)
     return RedirectResponse(f"/admin/clinicas/{slug}?msg=" + quote("Simulação desfeita: a clínica voltou para leads."), status_code=303)
+
+
+def _volta(slug: str, texto: str) -> RedirectResponse:
+    return RedirectResponse(f"/admin/clinicas/{slug}?msg=" + quote(texto), status_code=303)
+
+
+def _anotar(c: dict, o_que: str, admin: str):
+    c["historico_assinatura"] = (c.get("historico_assinatura") or [])[-29:] + [
+        {"em": agora().isoformat(timespec="seconds"), "o_que": o_que, "admin": admin}]
+
+
+def _data_br(iso: str) -> str:
+    return f"{iso[8:10]}/{iso[5:7]}/{iso[:4]}"
+
+
+@router.post("/admin/clinicas/{slug}/liberar")
+async def admin_liberar_dias(slug: str, dias: int = Form(7), admin: str = Depends(exigir_admin)):
+    """Dias gratis: soma ao periodo que ela ja tem (ou comeca hoje) e reativa se estava bloqueada."""
+    c = obter_clinica(slug)
+    if not c:
+        raise HTTPException(status_code=404)
+    if not 1 <= dias <= 366:
+        return _volta(slug, "Coloque de 1 a 366 dias.")
+    antes = situacao(c)
+    inicio = agora()
+    try:
+        inicio = max(inicio, datetime.fromisoformat(c.get("pago_ate") or ""))
+    except ValueError:
+        pass
+    c["pago_ate"] = (inicio + timedelta(days=dias)).isoformat(timespec="seconds")
+    c["situacao"] = "ativa"
+    c.pop("desativada", None)
+    _anotar(c, f"liberou {dias} dias grátis (até {_data_br(c['pago_ate'])})", admin)
+    salvar_clinica(c)
+    if antes != "ativa":
+        await ao_ativar(slug, cortesia=True)
+    print(f"admin {admin} liberou {dias} dias para {slug}")
+    return _volta(slug, f"Liberado: {dias} dias grátis. A clínica fica ativa até {_data_br(c['pago_ate'])}.")
+
+
+async def retirar_assinatura(slug: str, admin: str, motivo: str = "retirou a assinatura") -> str:
+    """Bloqueia a clinica: o assistente para de responder e o painel mostra o aviso para pagar.
+    O WhatsApp continua conectado na Evolution, para reativar sem pedir para conectar de novo."""
+    c = obter_clinica(slug)
+    a = c.get("assinatura") or {}
+    extra = ""
+    if a.get("preapproval_id") and a.get("status_mp") == "authorized" and not a.get("simulado") and MP_TOKEN:
+        code, _ = await mp("PUT", f"/preapproval/{a['preapproval_id']}", {"status": "cancelled"})
+        if code < 300:
+            a["status_mp"] = "cancelled"
+            c["assinatura"] = a
+            extra = " O débito automático no Mercado Pago foi cancelado."
+        else:
+            extra = f" Atenção: não deu para cancelar o débito automático no Mercado Pago ({code}). Cancele por lá."
+    c["situacao"] = "bloqueada"     # o liga/desliga do assistente fica como a clinica deixou: volta sozinho ao reativar
+    agora_iso = agora().isoformat(timespec="seconds")
+    if c.get("pago_ate") and c["pago_ate"] > agora_iso:
+        c["pago_ate"] = agora_iso
+    c.pop("pix", None)
+    c.pop("pagamento_pend", None)
+    _anotar(c, motivo, admin)
+    salvar_clinica(c)
+    print(f"admin {admin} {motivo}: {slug}")
+    return extra
+
+
+@router.post("/admin/clinicas/{slug}/retirar")
+async def admin_retirar_assinatura(slug: str, admin: str = Depends(exigir_admin)):
+    if not obter_clinica(slug):
+        raise HTTPException(status_code=404)
+    extra = await retirar_assinatura(slug, admin)
+    return _volta(slug, "Assinatura retirada: a clínica está bloqueada e o assistente parou de responder." + extra)
+
+
+@router.post("/admin/clinicas/{slug}/estornar")
+async def admin_estornar(slug: str, payment_id: str = Form(...), confirmar: str = Form(""), retirar: str = Form(""),
+                         admin: str = Depends(exigir_admin)):
+    """Devolve o dinheiro de um pagamento (Pix ou cartao) pelo Mercado Pago. So com a caixa marcada."""
+    c = obter_clinica(slug)
+    if not c:
+        raise HTTPException(status_code=404)
+    pag = next((p for p in c.get("pagamentos") or [] if str(p.get("id")) == payment_id), None)
+    if not pag or payment_id.startswith("simulado"):
+        return _volta(slug, "Pagamento não encontrado nesta clínica.")
+    if pag.get("estornado"):
+        return _volta(slug, "Esse pagamento já foi devolvido.")
+    if not confirmar:
+        return _volta(slug, "Nada foi devolvido: marque a caixa de confirmação.")
+    code, d = await mp("POST", f"/v1/payments/{payment_id}/refunds", {})
+    if code >= 300:
+        print(f"MP estorno {slug} {payment_id}: {code} {str(d)[:300]}")
+        return _volta(slug, f"O Mercado Pago não devolveu ({code}): {str(d.get('message') or d)[:160]}")
+    c = obter_clinica(slug)
+    for p in c.get("pagamentos") or []:
+        if str(p.get("id")) == payment_id:
+            p["estornado"] = agora().isoformat(timespec="seconds")
+    _anotar(c, f"devolveu o pagamento {payment_id} (R$ {pag.get('valor')})", admin)
+    salvar_clinica(c)
+    texto = f"Devolvido no Mercado Pago: R$ {pag.get('valor')} do pagamento {payment_id}."
+    if retirar:
+        extra = await retirar_assinatura(slug, admin, "retirou a assinatura (devolução)")
+        texto += " Assinatura retirada: a clínica está bloqueada." + extra
+    return _volta(slug, texto)
+
+
+def html_assinatura_card(c: dict) -> str:
+    slug = c["slug"]
+    pago = c.get("pago_ate") or ""
+    ativa = situacao(c) == "ativa"
+    if ativa and pago:
+        estado = f"Ativa até <b>{esc(_data_br(pago))}</b>."
+    elif ativa:
+        estado = "Ativa, sem data para vencer."
+    else:
+        estado = f"<b>{esc(rotulo_situacao(c))}</b>."
+    pags = [p for p in c.get("pagamentos") or [] if not str(p.get("id", "")).startswith("simulado")]
+    def reais(v):
+        try:
+            return fmt_reais(float(v))
+        except (TypeError, ValueError):
+            return f"R$ {v}"
+    metodos = {"bank_transfer": "Pix", "credit_card": "cartão de crédito", "debit_card": "cartão de débito"}
+    linhas = "".join(
+        f'<li>{esc(_data_br(str(p.get("em", ""))))}: {esc(reais(p.get("valor")))} '
+        f'({esc(metodos.get(p.get("metodo", ""), p.get("metodo", "")))}), '
+        f'<span class="mono">{esc(p.get("id"))}</span>{", devolvido" if p.get("estornado") else ""}</li>'
+        for p in reversed(pags[-5:]))
+    devolver = ""
+    ultimo = next((p for p in reversed(pags) if not p.get("estornado")), None)
+    if ultimo:
+        devolver = (
+            f'<form method="post" action="/admin/clinicas/{slug}/estornar" '
+            'style="margin-top:14px;padding-top:12px;border-top:1px solid var(--linha)">'
+            f'<input type="hidden" name="payment_id" value="{esc(ultimo["id"])}">'
+            f'<p style="font-size:14px"><b>Devolver o dinheiro</b> do último pagamento: {esc(reais(ultimo.get("valor")))} '
+            f'em {esc(_data_br(str(ultimo.get("em", ""))))}.</p>'
+            '<label><input type="checkbox" name="confirmar" value="1"> Confirmo: devolver esse valor pelo Mercado Pago (não tem volta)</label>'
+            '<label><input type="checkbox" name="retirar" value="1" checked> Retirar a assinatura também</label>'
+            '<div style="margin-top:8px"><button class="btn sec peq">Devolver o dinheiro</button></div></form>')
+    retirar = ""
+    if ativa:
+        retirar = (
+            f'<form method="post" action="/admin/clinicas/{slug}/retirar" style="margin-top:12px" '
+            'onsubmit="return confirm(\'Retirar a assinatura? O assistente para de responder na hora.\')">'
+            '<button class="btn sec peq">Retirar assinatura</button></form>'
+            '<p style="font-size:13px;color:var(--txt2);margin-top:6px">Bloqueia na hora: o assistente para de responder '
+            'e o painel dela mostra o aviso para pagar. O WhatsApp continua conectado, então para voltar basta dar dias ou ela pagar. '
+            'Não devolve dinheiro.</p>')
+    hist = "".join(f'<li>{esc(_data_br(h["em"]))}: {esc(h["o_que"])} ({esc(h.get("admin", ""))})</li>'
+                   for h in reversed((c.get("historico_assinatura") or [])[-5:]))
+    botao = "Somar dias grátis" if ativa else "Ativar com dias grátis"
+    return f"""<div class="card"><h2>Assinatura</h2>
+      <p style="font-size:14px">{estado}</p>
+      <form method="post" action="/admin/clinicas/{slug}/liberar" style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-top:10px">
+        <div><label>Dias grátis</label><input type="number" name="dias" value="7" min="1" max="366" style="width:90px"></div>
+        <button class="btn sec peq">{botao}</button></form>
+      <p style="font-size:13px;color:var(--txt2);margin-top:6px">Soma ao período que ela já tem. Se estava bloqueada ou nunca pagou,
+      ativa na hora, cria o número dela e manda o link para conectar. Não cobra nada e não conta como "pagou" no funil.</p>
+      {retirar}{devolver}
+      {f'<p style="font-size:13px;margin-top:12px"><b>Pagamentos</b></p><ul style="margin:4px 0 0 18px;font-size:13px">{linhas}</ul>' if linhas else ''}
+      {f'<p style="font-size:13px;margin-top:12px"><b>Histórico</b></p><ul style="margin:4px 0 0 18px;font-size:13px">{hist}</ul>' if hist else ''}
+    </div>"""
 
 
 @router.post("/admin/clinicas/{slug}/usuario/remover")
@@ -3860,15 +4024,18 @@ async def aplicar_assinatura(slug: str, dados: dict) -> dict | None:
     return obter_clinica(slug) or c
 
 
-async def ao_ativar(slug: str):
-    """Primeira vez que a clinica fica ativa (assinatura ou Pix/cartao): cria o numero dela
-    (Evolution ou Z-API), avisa a equipe, marca o funil de vendas e manda o link para conectar."""
+async def ao_ativar(slug: str, cortesia: bool = False):
+    """Primeira vez que a clinica fica ativa (assinatura, Pix/cartao ou dias gratis dados pelo admin):
+    cria o numero dela (Evolution ou Z-API), avisa a equipe, marca o funil de vendas e manda o link
+    para conectar. Cortesia nao conta como "pagou" no funil."""
     c = obter_clinica(slug)
     if not c or c.get("aviso_pago_enviado"):
         return
     c["aviso_pago_enviado"] = True
     salvar_clinica(c)
-    marcar_etapa(slug, "pagou")
+    if not cortesia:
+        marcar_etapa(slug, "pagou")
+    titulo = "Clínica liberada pela equipe (dias grátis)" if cortesia else "Clínica nova pagou"
     donos = ", ".join(contato_usuario(u) for u in usuarios_da_clinica(slug))
     criada, onde = None, provedor_novas_clinicas()
     if not whatsapp_configurado(c):
@@ -3876,26 +4043,27 @@ async def ao_ativar(slug: str):
     contato = f"Contato: {donos} / {fmt_tel(c.get('recepcao_tel', ''))}"
     if criada is True:
         nome_onde = "na Evolution" if onde == "evolution" else "na Z-API"
-        await avisar_equipe_aga(f"Clínica nova pagou: {c['nome']}\n{contato}\nO número dela {nome_onde} já foi criado sozinho. "
-                                "Ela conecta pelo painel (QR Code ou código no celular).", "Clínica nova pagou")
+        await avisar_equipe_aga(f"{titulo}: {c['nome']}\n{contato}\nO número dela {nome_onde} já foi criado sozinho. "
+                                "Ela conecta pelo painel (QR Code ou código no celular).", titulo)
     elif criada is None and whatsapp_configurado(c):
-        await avisar_equipe_aga(f"Clínica nova pagou: {c['nome']}\n{contato}\nEla já tinha número configurado.", "Clínica nova pagou")
+        await avisar_equipe_aga(f"{titulo}: {c['nome']}\n{contato}\nEla já tinha número configurado.", titulo)
     else:
         motivo = f"\nA criação automática falhou: {criada}" if isinstance(criada, str) else ""
         await avisar_equipe_aga(
-            f"Clínica nova pagou: {c['nome']}\n{contato}\n"
+            f"{titulo}: {c['nome']}\n{contato}\n"
             f"Criar o número dela e preencher em {BASE_URL}/admin/clinicas/{slug} (prazo prometido: 24h).{motivo}",
-            "Clínica nova pagou: criar o WhatsApp dela")
+            f"{titulo}: criar o WhatsApp dela")
     tel = tel_br(c.get("lead_tel") or c.get("recepcao_tel", ""))
     if tel:
         try:
             from main import mudar_status, obter_funil
-            if obter_funil(tel) or c.get("lead_tel"):
+            if not cortesia and (obter_funil(tel) or c.get("lead_tel")):
                 mudar_status(tel, "pagou")
         except Exception as e:
             print(f"funil pagou {slug}: {e}")
         if criada is True or whatsapp_configurado(obter_clinica(slug) or {}):
-            await enviar_whatsapp_vendas(tel, f"Pagamento confirmado. Agora falta só conectar o WhatsApp da {c['nome']}, "
+            inicio = "Sua conta está liberada" if cortesia else "Pagamento confirmado"
+            await enviar_whatsapp_vendas(tel, f"{inicio}. Agora falta só conectar o WhatsApp da {c['nome']}, "
                                               f"pelo próprio celular, em 1 minuto:\n{BASE_URL}/painel/whatsapp")
 
 

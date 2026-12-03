@@ -5,7 +5,7 @@ Nada sai para fora: WhatsApp, Mercado Pago e Evolution sao de mentira.
 import json
 import sys
 import types
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote
 
 import pytest
@@ -26,6 +26,7 @@ class Fora:
         self.evo = []            # (metodo, caminho, corpo)
         self.pagamentos = {}     # id -> resposta do GET /v1/payments/{id}
         self.funil = []
+        self.estorno_ok = True
         self.estado_evo = "close"
 
 
@@ -44,6 +45,8 @@ def fora(monkeypatch):
         f.mp.append((metodo, caminho, corpo))
         if caminho == "/checkout/preferences":
             return 201, {"id": "pref1", "init_point": "https://mp.exemplo/pagar"}
+        if caminho.endswith("/refunds"):
+            return (201, {"id": "ref1", "status": "approved"}) if f.estorno_ok else (400, {"message": "saldo insuficiente"})
         if caminho.startswith("/v1/payments/"):
             pid = caminho.rsplit("/", 1)[1]
             return (200, f.pagamentos[pid]) if pid in f.pagamentos else (404, {})
@@ -394,3 +397,67 @@ def test_cartao_transparente(cliente, fora, ambiente, monkeypatch):
     assert corpo["transaction_amount"] == 797.0                       # o valor vem do servidor, nao do navegador
     assert corpo["payer"]["identification"]["number"] == "12345678909"
     assert CL.situacao(CL.obter_clinica(slug)) == "ativa"
+
+
+# ---------- assinatura pelo admin: dias gratis, retirar e devolver ----------
+def test_admin_da_dias_gratis_para_lead_e_soma_depois(cliente, fora, ambiente):
+    lead_que_conversou(ambiente)
+    entrar(cliente, fora)
+    slug = CL.usuario_por_tel(TEL)["slug"]
+    assert CL.situacao(CL.obter_clinica(slug)) == "pendente"
+    CL.asyncio.run(CL.admin_liberar_dias(slug, dias=7, admin="a"))
+    c = CL.obter_clinica(slug)
+    assert CL.situacao(c) == "ativa" and c["evo_instance"] == f"aga-{slug}"
+    assert (TEL, "pagou") not in fora.funil and "pagou" not in (c.get("etapas") or {})   # cortesia nao e venda
+    assert fora.whats[-1][1].startswith("Sua conta está liberada") and "/painel/whatsapp" in fora.whats[-1][1]
+    assert any("dias grátis" in a for a in fora.avisos)
+    fim = datetime.fromisoformat(c["pago_ate"])
+    assert 6 <= (fim - CL.agora()).days <= 7
+    CL.asyncio.run(CL.admin_liberar_dias(slug, dias=3, admin="a"))
+    assert datetime.fromisoformat(CL.obter_clinica(slug)["pago_ate"]) == fim + timedelta(days=3)
+    html = CL.asyncio.run(CL.admin_clinica(slug, admin="a")).body.decode()
+    assert "Retirar assinatura" in html and "liberou 3 dias grátis" in html
+
+
+def test_admin_retira_assinatura_e_reativa(cliente, fora, ambiente):
+    lead_que_conversou(ambiente)
+    entrar(cliente, fora)
+    slug = CL.usuario_por_tel(TEL)["slug"]
+    CL.asyncio.run(CL.admin_liberar_dias(slug, dias=30, admin="a"))
+    c = CL.obter_clinica(slug)
+    c["bot_ativo"] = True
+    CL.salvar_clinica(c)
+    CL.asyncio.run(CL.admin_retirar_assinatura(slug, admin="a"))
+    c = CL.obter_clinica(slug)
+    assert CL.situacao(c) == "bloqueada" and datetime.fromisoformat(c["pago_ate"]) <= CL.agora()
+    assert c["bot_ativo"] is True                       # o liga/desliga da clinica fica; quem trava e a situacao
+    tela = cliente.get("/painel").text
+    assert "Assinar de novo" in tela and "Ligado, respondendo" not in tela
+    assert cliente.get("/painel/whatsapp").headers["location"] == "/assinar"
+    avisos = len(fora.avisos)
+    CL.asyncio.run(CL.admin_liberar_dias(slug, dias=5, admin="a"))
+    assert CL.situacao(CL.obter_clinica(slug)) == "ativa"
+    assert len(fora.avisos) == avisos                   # ja era cliente: nao avisa de novo nem cria outro numero
+    assert len([x for x in fora.evo if x[1] == "/instance/create"]) == 1
+
+
+def test_admin_devolve_o_dinheiro_so_com_confirmacao(cliente, fora, ambiente):
+    lead_que_conversou(ambiente)
+    entrar(cliente, fora)
+    slug = CL.usuario_por_tel(TEL)["slug"]
+    pagamento(fora, "999", slug)
+    CL.asyncio.run(CL.tratar_webhook_mp("payment", "999"))
+    html = CL.asyncio.run(CL.admin_clinica(slug, admin="a")).body.decode()
+    assert "Devolver o dinheiro" in html
+    r = CL.asyncio.run(CL.admin_estornar(slug, payment_id="999", confirmar="", retirar="1", admin="a"))
+    assert "marque" in unquote(r.headers["location"]) and not any(x[1].endswith("/refunds") for x in fora.mp)
+    fora.estorno_ok = False
+    r = CL.asyncio.run(CL.admin_estornar(slug, payment_id="999", confirmar="1", retirar="1", admin="a"))
+    assert "saldo insuficiente" in unquote(r.headers["location"]) and CL.situacao(CL.obter_clinica(slug)) == "ativa"
+    fora.estorno_ok = True
+    r = CL.asyncio.run(CL.admin_estornar(slug, payment_id="999", confirmar="1", retirar="1", admin="a"))
+    assert ("POST", "/v1/payments/999/refunds", {}) in fora.mp
+    c = CL.obter_clinica(slug)
+    assert c["pagamentos"][-1]["estornado"] and CL.situacao(c) == "bloqueada"
+    r = CL.asyncio.run(CL.admin_estornar(slug, payment_id="999", confirmar="1", retirar="", admin="a"))
+    assert "já foi devolvido" in unquote(r.headers["location"])
