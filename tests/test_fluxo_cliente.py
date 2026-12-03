@@ -366,6 +366,16 @@ def test_pix_transparente_dentro_do_site(cliente, fora, ambiente):
     assert CL.obter_clinica(slug)["evo_instance"] == f"aga-{slug}"
 
 
+def test_pix_clique_duplo_nao_gera_dois(cliente, fora, ambiente):
+    lead_que_conversou(ambiente)
+    entrar(cliente, fora)
+    antes = len(fora.mp)
+    assert cliente.post("/pagar/pix", data={"email": "bia@x.com"}).headers["location"] == "/pagar/pix"
+    assert cliente.post("/pagar/pix", data={"email": "bia@x.com"}).headers["location"] == "/pagar/pix"
+    assert len(fora.mp) == antes + 1                                  # o segundo clique reaproveita o mesmo Pix
+    assert "Gerando o Pix" in cliente.get("/assinar").text
+
+
 def test_cartao_transparente(cliente, fora, ambiente, monkeypatch):
     monkeypatch.setattr(CL, "MP_PUBLIC_KEY", "APP_USR-publica")
     lead_que_conversou(ambiente)

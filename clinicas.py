@@ -4083,7 +4083,7 @@ async def assinar(request: Request, erro: str = "", s: dict = Depends(exigir_log
           {linha_inst}
           <p style="color:var(--txt2);font-size:14px;margin:6px 0 14px">Tudo incluído: o assistente no WhatsApp da clínica e o painel.
           Sem fidelidade.</p>
-          <form method="post" action="/pagar/pix">{campo_email}<div style="margin-top:10px"><button class="btn" style="width:100%">Pagar com Pix</button></div></form>
+          <form method="post" action="/pagar/pix" onsubmit="var b=this.querySelector('button');if(b.disabled)return false;b.disabled=true;b.textContent='Gerando o Pix...'">{campo_email}<div style="margin-top:10px"><button class="btn" style="width:100%">Pagar com Pix</button></div></form>
           </div>{('<div class="card"><h2>Ou no cartão</h2>' + cartao + '</div>') if cartao else ''}"""
     if periodo_vencido(c):
         sub = "O período pago acabou. Pague o próximo para o assistente voltar a responder."
@@ -4613,6 +4613,34 @@ async def pagar_pix(email: str = Form(""), s: dict = Depends(exigir_login)):
     if u and not u.get("email_contato") and u["email"].startswith("tel:"):
         u["email_contato"] = email
         salvar_usuario(u)
+    if _pix_valido(c, valor):                      # já tem um Pix em aberto: mostra o mesmo, não cria outro
+        return RedirectResponse("/pagar/pix", status_code=303)
+    trava = K(c["slug"], "pix_criando")
+    if not R.set(trava, "1", nx=True, ex=20):      # clique duplo: espera o primeiro terminar
+        for _ in range(20):
+            await asyncio.sleep(0.5)
+            if _pix_valido(obter_clinica(c["slug"]), valor):
+                break
+        return RedirectResponse("/pagar/pix", status_code=303)
+    try:
+        return await _criar_pix(c, s, valor, desc, email)
+    finally:
+        R.delete(trava)
+
+
+def _pix_valido(c: dict | None, valor) -> bool:
+    """Pix gerado e ainda não pago, do mesmo valor, com pelo menos 3 minutos de folga."""
+    p = (c or {}).get("pix") or {}
+    pend = (c or {}).get("pagamento_pend") or {}
+    if not p.get("qr") or p.get("valor") != valor or pend.get("payment_id") != p.get("id") or pend.get("status") != "pending":
+        return False
+    try:
+        return datetime.fromisoformat(p["expira"]) > agora() + timedelta(minutes=3)
+    except (KeyError, ValueError, TypeError):
+        return False
+
+
+async def _criar_pix(c: dict, s: dict, valor, desc: str, email: str):
     corpo = {**_corpo_pagamento(c, valor, desc), "payment_method_id": "pix",
              "payer": {"email": email, "first_name": (s["usuario"].get("nome") or c["nome"])[:60]},
              "date_of_expiration": (agora() + timedelta(minutes=30)).isoformat(timespec="milliseconds")}
