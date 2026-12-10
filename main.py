@@ -7,7 +7,7 @@ import secrets
 import httpx
 import redis
 from fastapi import FastAPI, Request, Depends, HTTPException, Form, UploadFile, File
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, PlainTextResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from anthropic import Anthropic
 from datetime import datetime, timedelta
@@ -2481,12 +2481,24 @@ def editar_prompt_get(admin: str = Depends(verificar_admin), salvo: str = ""):
             Use <code>{{CONSUMO}}</code> para injetar o custo ja acumulado da conversa do usuario (em R$).
         </p>
         <form method="post" action="/admin/prompt">
-            <textarea name="prompt">{prompt_atual}</textarea>
+            <textarea name="prompt">{esc(prompt_atual)}</textarea>
             <br><br>
             <button type="submit" class="btn btn-primary">Salvar Prompt</button>
+            <a href="/admin/prompt/baixar" class="btn">Baixar prompt (.txt)</a>
         </form>
     </div>"""
     return HTMLResponse(base_html("Editar Prompt", conteudo, "prompt"))
+
+
+def _texto_para_baixar(texto: str, nome_arquivo: str, baixar: bool = True) -> PlainTextResponse:
+    """Texto puro; com baixar=True o navegador salva como arquivo .txt."""
+    headers = {"Content-Disposition": f'attachment; filename="{nome_arquivo}"'} if baixar else {}
+    return PlainTextResponse(texto, headers=headers)
+
+
+@app.get("/admin/prompt/baixar")
+def baixar_prompt(admin: str = Depends(verificar_admin)):
+    return _texto_para_baixar(obter_prompt(), "prompt_principal.txt")
 
 
 @app.post("/admin/prompt")
@@ -2520,9 +2532,13 @@ async def painel_arquivos(admin: str = Depends(verificar_admin), salvo: str = ""
                 <div><strong>[{nome_arq}]</strong> &nbsp;<span style="font-size:12px;color:#888;">{kb} KB</span></div>
                 <div class="aluno-info">Use [{nome_arq}] no prompt para referenciar este arquivo</div>
             </div>
-            <a href="/admin/arquivos/apagar/{nome_arq}" onclick="return confirm('Apagar {nome_arq}?')">
-                <span class="btn btn-danger">Apagar</span>
-            </a>
+            <div style="display:flex;gap:6px">
+                <a href="/admin/arquivos/ver/{nome_arq}" target="_blank" class="btn">Ver</a>
+                <a href="/admin/arquivos/ver/{nome_arq}?baixar=1" class="btn">Baixar</a>
+                <a href="/admin/arquivos/apagar/{nome_arq}" onclick="return confirm('Apagar {nome_arq}?')">
+                    <span class="btn btn-danger">Apagar</span>
+                </a>
+            </div>
         </div>"""
 
     if not rows:
@@ -2594,6 +2610,14 @@ async def upload_arquivo(
     if vazios:
         partes.append(f"{vazios} vazio(s) ignorado(s)")
     return RedirectResponse(url="/admin/arquivos?msg=" + quote("Enviados: " + ", ".join(partes)), status_code=303)
+
+
+@app.get("/admin/arquivos/ver/{nome}")
+def ver_arquivo(nome: str, baixar: int = 0, admin: str = Depends(verificar_admin)):
+    conteudo = obter_arquivo(nome)
+    if conteudo is None:
+        raise HTTPException(status_code=404, detail="Arquivo nao encontrado")
+    return _texto_para_baixar(conteudo, f"{nome}.txt", baixar=bool(baixar))
 
 
 @app.get("/admin/arquivos/apagar/{nome}")
