@@ -3282,7 +3282,8 @@ async def _loop_conexao_whatsapp():
 
 @app.on_event("startup")
 async def _iniciar_rotinas():
-    for rotina in (_loop_toques, _loop_conexao_whatsapp):
+    from rotinas import loop as _loop_rotinas_clinicas      # resumo de sabado, segunda e retomadas
+    for rotina in (_loop_toques, _loop_conexao_whatsapp, _loop_rotinas_clinicas):
         tarefa = asyncio.create_task(rotina())
         _tarefas_ativas.add(tarefa)
         tarefa.add_done_callback(_tarefas_ativas.discard)

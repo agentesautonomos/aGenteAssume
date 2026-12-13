@@ -194,6 +194,9 @@ async def mensagem_do_dono(c: dict, texto: str) -> bool:
         await responder_ativacao(c, texto)
         return True
     import biblioteca as BIB
+    import oportunidades as OP
+    if await OP.responder(c, texto):
+        return True
     if await BIB.responder_aprovacao(c, texto) or await BIB.responder_duvida(c, texto):
         return True
     ok = await atualizar_ficha(c, texto)

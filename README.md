@@ -253,6 +253,16 @@ A agenda principal é a nossa. Na Agenda do painel aparece "Integrar com o Googl
 
 Para ligar: no Google Cloud, criar um cliente OAuth "Aplicativo da Web", ligar a Google Calendar API, cadastrar o retorno `{APP_URL}/painel/google/retorno` e pôr no Railway `GOOGLE_CLIENT_ID` e `GOOGLE_CLIENT_SECRET`. Sem elas o botão não aparece. Enquanto o app estiver em "teste" no Google, só os e-mails cadastrados como testadores conseguem conectar.
 
+### Resumo semanal, retomadas e oportunidades (rotinas.py, oportunidades.py)
+
+Rodam a cada 5 minutos (loop ligado no `startup` do main.py):
+- **Sábado 12h:** resumo da semana para o WhatsApp da recepção (preocupações = conversas novas no horário × 3 + fora × 4; horas = 168 − horas de funcionamento + 20% delas; resultado = agendamentos, na frase do nicho; "Contatos perdidos: 0" só quando for verdade). Junto, no máximo uma sugestão de oportunidade.
+- **Segunda 8h:** mensagem curta, sem números.
+- **Retomada do paciente** que parou antes de marcar: 2h depois, depois a manhã seguinte, depois conta como "parou no meio". Só em horário de atendimento, no máximo uma por dia, e não retoma quem já tem consulta, pedido ou dúvida esperando o responsável.
+- **Oportunidades:** o assistente marca `[OPORTUNIDADE: chave | detalhe]`; na primeira semana de cada gatilho só conta; depois sugere no resumo; com o SIM do dono, a regra entra no prompt da clínica. `[AVISAR: ...]` avisa o responsável sem pausar a conversa.
+
+O horário de funcionamento vem da agenda dos profissionais (sem agenda: seg a sex 8h–18h).
+
 ---
 
 ## Área da clínica (clinicas.py)

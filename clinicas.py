@@ -798,7 +798,9 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
     if conf.get("extra"):
         p += ["", "=== OUTRAS INFORMAÇÕES E REGRAS DA CLÍNICA ===", conf["extra"]]
     import biblioteca as BIB
+    import oportunidades as OP
     p += BIB.bloco_prompt(c.get("slug", ""))
+    p += OP.bloco_prompt(c.get("slug", ""))
     p += [] if tem_parte3 else [
         "",
         "=== COMO CONDUZIR A CONVERSA ===",
@@ -979,7 +981,8 @@ def interpretar_resposta(texto: str) -> tuple[str, str | None, dict | None]:
         partes = [x.strip() for x in m.group(1).split("|")] + [""] * 5
         pedido = {"nome": partes[0], "profissional": partes[1], "quando": partes[2],
                   "convenio": partes[3], "obs": partes[4]}
-    limpo = RE_DUV.sub("", RE_AG.sub("", RE_ENC.sub("", texto))).strip()
+    import oportunidades as OP
+    limpo = OP.limpar(RE_DUV.sub("", RE_AG.sub("", RE_ENC.sub("", texto)))).strip()
     limpo = re.sub(r"\n{3,}", "\n\n", limpo)
     return limpo, motivo, pedido
 
@@ -1827,6 +1830,10 @@ async def responder_paciente(slug: str, tel: str):
             f"Pedido de agendamento pelo WhatsApp.\nPaciente: {nome or fmt_tel(tel)} ({fmt_tel(tel)})\n"
             f"Com: {pedido['profissional'] or '-'}\nQuando: {pedido['quando'] or '-'}\n"
             f"Convênio: {pedido['convenio'] or '-'}\nConfirme com o paciente: {link}"))
+    import oportunidades as OP
+    OP.registrar(slug, tel, bruto)
+    for a in OP.avisos(bruto):
+        await avisar_recepcao(c, f"{a[:1].upper() + a[1:]}.\nPaciente: {nome or fmt_tel(tel)} ({fmt_tel(tel)})\nVer a conversa: {link}")
     if duvida and not motivo:
         import biblioteca as BIB
         await BIB.registrar_duvida(c, tel, nome, duvida)
