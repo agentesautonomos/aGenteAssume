@@ -794,6 +794,8 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
                     p.append(f"  {rot}: {x[ch]}")
     if conf.get("extra"):
         p += ["", "=== OUTRAS INFORMAÇÕES E REGRAS DA CLÍNICA ===", conf["extra"]]
+    import biblioteca as BIB
+    p += BIB.bloco_prompt(c.get("slug", ""))
     p += [] if tem_parte3 else [
         "",
         "=== COMO CONDUZIR A CONVERSA ===",
@@ -908,16 +910,26 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
     ]
     p += [
         "",
+        "=== QUANDO VOCÊ NÃO SABE A RESPOSTA ===",
+        "Nunca invente. Se o paciente perguntar algo que não está nas informações acima nem nas respostas aprovadas "
+        "(e não for um dos casos de passar para a equipe abaixo), responda: \"Vou confirmar e te respondo o mais rápido possível. "
+        "Enquanto isso, posso te ajudar com mais alguma coisa?\" e inclua no fim da mensagem, numa linha separada, exatamente:",
+        "[DUVIDA: a pergunta do paciente, curta e completa]",
+        "Essa linha não aparece para o paciente. Depois continue atendendo normalmente as outras perguntas. "
+        "Se ele disser que prefere esperar: \"Combinado! Assim que eu tiver a resposta, te chamo aqui.\" "
+        "Nunca prometa prazo (nada de \"ainda hoje\" ou \"em instantes\").",
+        "",
         "=== PASSAR PARA A EQUIPE ===",
-        "Encaminhe para a equipe quando: o paciente pedir para falar com uma pessoa; houver urgência, dor forte ou reclamação; "
-        "a pergunta for sobre algo que não está nas informações acima; ou for remarcar ou cancelar consulta "
-        "sem acesso à agenda ou em cima da hora.",
+        "Encaminhe para a equipe quando: a resposta exige julgamento técnico (diagnóstico, orientação, orçamento de tratamento); "
+        "é reclamação, pedido de desconto ou negociação; o paciente pedir para falar com uma pessoa; houver urgência ou dor forte; "
+        "ou for remarcar ou cancelar consulta sem acesso à agenda ou em cima da hora.",
     ]
     if conf.get("encaminhar_quando"):
         p.append(f"Também encaminhe quando: {conf['encaminhar_quando']}")
     p += [
-        "Para encaminhar, avise o paciente que alguém da equipe vai continuar a conversa por aqui, "
-        "e inclua no fim da mensagem, numa linha separada, exatamente:",
+        "Para encaminhar, diga ao paciente: \"Vou confirmar e te respondo o mais rápido possível.\" "
+        "Em reclamação, problema depois de um atendimento ou urgência, não pergunte se pode ajudar com mais alguma coisa "
+        "(soaria como pressa em encerrar). Nunca prometa prazo. Inclua no fim da mensagem, numa linha separada, exatamente:",
         "[ENCAMINHAR: motivo em poucas palavras]",
         "Mensagens marcadas como [equipe da clínica] foram escritas por uma pessoa da equipe; siga o que ela combinou.",
     ]
@@ -928,6 +940,7 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
 # ============================================================
 RE_ENC = re.compile(r"\[\s*ENCAMINHAR\s*:?\s*([^\]]*)\]", re.I)
 RE_AG  = re.compile(r"\[\s*AGENDAMENTO\s*:?\s*([^\]]*)\]", re.I)
+RE_DUV = re.compile(r"\[\s*D[UÚ]VIDA\s*:?\s*([^\]]*)\]", re.I)
 
 
 def mensagens_para_ia(slug: str, tel: str) -> list:
@@ -960,7 +973,7 @@ def interpretar_resposta(texto: str) -> tuple[str, str | None, dict | None]:
         partes = [x.strip() for x in m.group(1).split("|")] + [""] * 5
         pedido = {"nome": partes[0], "profissional": partes[1], "quando": partes[2],
                   "convenio": partes[3], "obs": partes[4]}
-    limpo = RE_AG.sub("", RE_ENC.sub("", texto)).strip()
+    limpo = RE_DUV.sub("", RE_AG.sub("", RE_ENC.sub("", texto))).strip()
     limpo = re.sub(r"\n{3,}", "\n\n", limpo)
     return limpo, motivo, pedido
 
@@ -1767,6 +1780,7 @@ async def responder_paciente(slug: str, tel: str):
     ctx = {"slug": slug, "conf": conf, "tel": tel, "sim": False, "reservas": []}
     bruto = await conversar_ia(system, msgs, ctx, K(slug, "tokens", dt.strftime("%Y-%m")))
     texto, motivo, pedido = interpretar_resposta(bruto)
+    duvida = (RE_DUV.search(bruto).group(1).strip() if RE_DUV.search(bruto) else "")
 
     # se a equipe assumiu enquanto a IA pensava, nao responde
     c = obter_clinica(slug)
@@ -1789,6 +1803,9 @@ async def responder_paciente(slug: str, tel: str):
             f"Pedido de agendamento pelo WhatsApp.\nPaciente: {nome or fmt_tel(tel)} ({fmt_tel(tel)})\n"
             f"Com: {pedido['profissional'] or '-'}\nQuando: {pedido['quando'] or '-'}\n"
             f"Convênio: {pedido['convenio'] or '-'}\nConfirme com o paciente: {link}"))
+    if duvida and not motivo:
+        import biblioteca as BIB
+        await BIB.registrar_duvida(c, tel, nome, duvida)
     if motivo:
         encaminhar(slug, tel, motivo)
         await avisar_recepcao(c, (
@@ -2118,6 +2135,7 @@ _ICONES = {
     "agenda": '<rect x="4" y="5.5" width="16" height="15" rx="2.5"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/>',
     "profs": '<circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 19.5c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><circle cx="17" cy="9.5" r="2.4"/><path d="M16.5 14.6c2.2.2 3.6 1.7 4 4.4"/>',
     "experimentar": '<path d="M5 18.5V7a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H8.5z"/><path d="M9 10.5h.01M12 10.5h.01M15 10.5h.01" stroke-width="2.6"/>',
+    "respostas": '<path d="M5 5h14v10H9l-4 4z"/><path d="M9 9.5h6M9 12h4"/>',
     "config": '<path d="M5 20V8.5L12 4l7 4.5V20z"/><path d="M12 9.5v5M9.5 12h5M3.5 20h17"/>',
     "mais": '<circle cx="6" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="18" cy="12" r="1.3"/>',
     "sair": '<path d="M14 5h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-4M10 16l-4-4 4-4M6 12h9"/>',
@@ -2132,7 +2150,8 @@ def icone(nome: str) -> str:
 # (chave, rótulo, endereço). "Simular": a clínica conversa com o assistente fazendo o papel do paciente.
 MENU = [("painel", "Início", "/painel"), ("conversas", "Conversas", "/painel/conversas"),
         ("agenda", "Agenda", "/painel/agenda"), ("experimentar", "Simular", "/painel/experimentar"),
-        ("profs", "Profissionais", "/painel/profissionais"), ("config", "Sua clínica", "/painel/configuracoes")]
+        ("profs", "Profissionais", "/painel/profissionais"), ("respostas", "Respostas", "/painel/respostas"),
+        ("config", "Sua clínica", "/painel/configuracoes")]
 MENU_BAIXO = ("painel", "conversas", "agenda", "experimentar")
 
 JS_BASE = """<script>

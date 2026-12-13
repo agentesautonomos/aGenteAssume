@@ -44,6 +44,8 @@ from clinicas import router as clinicas_router
 app.include_router(clinicas_router)
 from admin_nichos import router as nichos_router
 app.include_router(nichos_router)
+from biblioteca import router as biblioteca_router
+app.include_router(biblioteca_router)
 
 # ============================================================
 # REDIS

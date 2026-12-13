@@ -40,7 +40,7 @@ CAMPOS = {
     "frase_proximo": ("Próximo passo do nicho", "consulta marcada"),
     "frase_fechamento": ("Frase de fechamento", "A gente assume. Você só ganha."),
 }
-TEXTOS = ("parte2", "parte3", "perguntas_ativacao")
+TEXTOS = ("parte2", "parte3", "perguntas_ativacao", "biblioteca")
 
 PADRAO_DENTISTAS = {"id": NICHO_PADRAO, "nome": "dentistas", "cliente": "paciente", "ficticio": "Clínica AGA",
                     "frase_resultado": "E {n} pacientes novos já estão na sua agenda.",

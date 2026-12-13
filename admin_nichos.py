@@ -13,6 +13,7 @@ ROTULOS_TEXTOS = {
     "parte2": ("Parte 2: fluxo de prospecção (.txt)", "aga-bot-parte-2-fluxo-dentistas.txt"),
     "parte3": ("Parte 3: manual do atendimento (.txt)", "aga-bot-parte-3-manual-dentistas.txt"),
     "perguntas_ativacao": ("Perguntas da ativação (uma por linha, na ordem dos 7 temas)", ""),
+    "biblioteca": ("Biblioteca de respostas do nicho (blocos \"P: pergunta\" e \"R: resposta\", ou \"pergunta | resposta\" por linha)", ""),
 }
 
 

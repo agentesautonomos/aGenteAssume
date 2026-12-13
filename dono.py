@@ -44,18 +44,25 @@ def _norm(t: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]+", " ", t)).strip()
 
 
+_PRIMEIRA_SIM = {"sim", "s", "isso", "certo", "correto", "ok", "okay", "pode", "confirmo", "exato", "perfeito", "beleza",
+                 "positivo", "claro", "ta", "esta", "com", "fechado", "combinado"}
+
+
 def eh_sim(texto: str) -> bool:
-    return bool(_SIM.match(_norm(texto)))
+    """'sim', 'isso mesmo', 'sim, pode', 'pode sim', 'claro'... (curto, sem 'nao')."""
+    t = _norm(texto)
+    if _SIM.match(t):
+        return True
+    w = t.split()
+    return bool(w) and len(w) <= 5 and w[0] in _PRIMEIRA_SIM and "nao" not in w and (
+        w[0] not in ("ta", "esta", "com") or (len(w) > 1 and w[1] in ("certo", "certeza", "bom", "otimo")))
 
 
 def eh_dono(c: dict, tel: str) -> bool:
-    dono = CL.so_digitos(c.get("recepcao_tel", ""))
-    if not dono or not tel:
+    if not tel:
         return False
-    proprio = CL.so_digitos(c.get("numero_conectado", ""))
-    if proprio and CL.tel_br(proprio) == CL.tel_br(dono):
-        return False          # a recepcao e o proprio numero da clinica: nao da para separar
-    return CL.tel_br(tel) == CL.tel_br(dono)
+    donos = {CL.tel_br(x) for x in (c.get("recepcao_tel", ""), c.get("responsavel_tel", "")) if CL.so_digitos(x)}
+    return CL.tel_br(tel) in donos
 
 
 def _chave(slug: str) -> str:
@@ -184,6 +191,9 @@ async def mensagem_do_dono(c: dict, texto: str) -> bool:
     """Trata a mensagem do dono. True se tratou (não vira conversa de paciente)."""
     if em_ativacao(c["slug"]):
         await responder_ativacao(c, texto)
+        return True
+    import biblioteca as BIB
+    if await BIB.responder_aprovacao(c, texto) or await BIB.responder_duvida(c, texto):
         return True
     ok = await atualizar_ficha(c, texto)
     if ok:
