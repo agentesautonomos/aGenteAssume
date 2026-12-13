@@ -33,7 +33,8 @@ TEMAS = [
     ("proximo_passo", "Como o próximo passo acontece",
      "Como o paciente marca: eu marco direto na agenda, ou anoto o pedido e vocês confirmam?", False),
 ]
-CAMPOS_FICHA = {t[0]: t[1] for t in TEMAS} | {"convenios": "Convênios aceitos", "emoji": "Usar emoji (sim ou não)"}
+CAMPOS_FICHA = {t[0]: t[1] for t in TEMAS} | {"convenios": "Convênios aceitos", "emoji": "Usar emoji (sim ou não)",
+                                             "encaixe_regra": "Quando pode encaixar paciente no mesmo dia"}
 
 _SIM = re.compile(r"^(sim|s|isso|isso mesmo|certo|correto|ok|okay|pode|pode ser|confirmo|confirmado|exato|esta certo|ta certo|"
                   r"perfeito|isso ai|ta|beleza|positivo)[.! ]*$")
@@ -193,6 +194,9 @@ async def mensagem_do_dono(c: dict, texto: str) -> bool:
         await responder_ativacao(c, texto)
         return True
     import biblioteca as BIB
+    import oportunidades as OP
+    if await OP.responder(c, texto):
+        return True
     if await BIB.responder_aprovacao(c, texto) or await BIB.responder_duvida(c, texto):
         return True
     ok = await atualizar_ficha(c, texto)

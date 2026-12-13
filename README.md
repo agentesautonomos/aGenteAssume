@@ -247,6 +247,33 @@ O "WhatsApp da recepção" da clínica é tratado como o dono: o que ele manda p
 - Só quem nunca falou direto com o dono, ou não fala há mais de 6 meses. Mensagem pelo celular da clínica marca `ultimo_dono_em`; para contato novo, o histórico da Evolution é consultado.
 - Conversa claramente pessoal na primeira mensagem: não responde, avisa o dono e exclui o contato para sempre. No painel da conversa: "Nunca atender este contato" / "Voltar a atender".
 
+### Google Agenda (opcional: google_agenda.py, painel_google.py)
+
+A agenda principal é a nossa. Na Agenda do painel aparece "Integrar com o Google Agenda": com ele, cada consulta marcada, remarcada ou cancelada vai para o Google, e compromissos "ocupados" do Google ocupam o horário aqui (de todos os profissionais ou de um só).
+
+Para ligar: no Google Cloud, criar um cliente OAuth "Aplicativo da Web", ligar a Google Calendar API, cadastrar o retorno `{APP_URL}/painel/google/retorno` e pôr no Railway `GOOGLE_CLIENT_ID` e `GOOGLE_CLIENT_SECRET`. Sem elas o botão não aparece. Enquanto o app estiver em "teste" no Google, só os e-mails cadastrados como testadores conseguem conectar.
+
+### Resumo semanal, retomadas e oportunidades (rotinas.py, oportunidades.py)
+
+Rodam a cada 5 minutos (loop ligado no `startup` do main.py):
+- **Sábado 12h:** resumo da semana para o WhatsApp da recepção (preocupações = conversas novas no horário × 3 + fora × 4; horas = 168 − horas de funcionamento + 20% delas; resultado = agendamentos, na frase do nicho; "Contatos perdidos: 0" só quando for verdade). Junto, no máximo uma sugestão de oportunidade.
+- **Segunda 8h:** mensagem curta, sem números.
+- **Retomada do paciente** que parou antes de marcar: 2h depois, depois a manhã seguinte, depois conta como "parou no meio". Só em horário de atendimento, no máximo uma por dia, e não retoma quem já tem consulta, pedido ou dúvida esperando o responsável.
+- **Oportunidades:** o assistente marca `[OPORTUNIDADE: chave | detalhe]`; na primeira semana de cada gatilho só conta; depois sugere no resumo; com o SIM do dono, a regra entra no prompt da clínica. `[AVISAR: ...]` avisa o responsável sem pausar a conversa.
+
+O horário de funcionamento vem da agenda dos profissionais (sem agenda: seg a sex 8h–18h).
+
+### Prospecção com os textos da Parte 2 (main.py)
+
+- Isca, ramos lento e rápido, perguntas extras, resposta à isca e fechamento da demonstração seguem a Parte 2 de dentistas. "Oi, boa tarde!" vira a saudação da hora.
+- Demonstração: depois de `DEMO_TROCAS` (padrão 3) respostas, o sistema pergunta "Quer continuar?". A conversão (2 opções, com 😉) só sai quando a pessoa pede para saber como funciona: o assistente marca `[CONVERSAO]`.
+- Nutrição do lead que parou: uma retomada de onde parou (1 dia; 2 dias depois da conversão), D+3, D+7 (com a média de resposta da cidade, se houver 3 ou mais medições) e, no fim, aviso para a equipe mandar o áudio do CEO. Só em horário comercial, uma por dia; quem responde volta para o começo; SAIR, "pagou" e conversa com a equipe param tudo.
+- Se o admin já salvou um texto próprio de isca ou de conversão, ele continua valendo: troque nas telas de leads.
+
+### Limite de mensagens do plano
+
+Cada mensagem do assistente conta em `cl:{slug}:msgs:{AAAA-MM}`. O limite fica no card Plano de `/admin/clinicas` (padrão 12.000 por mês, ou `LIMITE_MENSAGENS_MES`); acima dele, R$ 0,02 por mensagem. A página da clínica no admin mostra o uso do mês, e a equipe recebe um aviso (uma vez por mês) quando uma clínica passa do limite.
+
 ---
 
 ## Área da clínica (clinicas.py)

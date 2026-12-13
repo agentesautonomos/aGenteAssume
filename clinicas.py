@@ -394,6 +394,9 @@ def registrar_msg(slug: str, tel: str, papel: str, texto: str, nome: str = "", a
         R.expire(dk, 400 * 86400)
     elif papel == "assistente":
         contar(slug, "respostas")
+        mk = K(slug, "msgs", agora().strftime("%Y-%m"))       # mensagens do assistente no mes (limite do plano)
+        R.incr(mk)
+        R.expire(mk, 400 * 86400)
 
 
 def historico(slug: str, tel: str, n: int = HIST_LIMITE) -> list:
@@ -798,7 +801,9 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
     if conf.get("extra"):
         p += ["", "=== OUTRAS INFORMAÇÕES E REGRAS DA CLÍNICA ===", conf["extra"]]
     import biblioteca as BIB
+    import oportunidades as OP
     p += BIB.bloco_prompt(c.get("slug", ""))
+    p += OP.bloco_prompt(c.get("slug", ""))
     p += [] if tem_parte3 else [
         "",
         "=== COMO CONDUZIR A CONVERSA ===",
@@ -860,9 +865,9 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
             "A agenda já escreve cada dia do jeito certo (ex.: \"amanhã, terça 24/11\", \"segunda 28/12\"): copie essa escrita "
             "e nunca calcule dia da semana ou \"amanhã\" por conta própria. Não diga \"esta semana\", \"semana que vem\" "
             "nem \"próxima semana\" ao oferecer horários: diga só o dia e a data.",
-            "Quando a agenda trouxer a linha SUGESTÃO PARA OFERECER, ofereça esses horários (são no máximo 3), "
+            "Quando a agenda trouxer a linha SUGESTÃO PARA OFERECER, ofereça esses horários (são no máximo 2), "
             "a não ser que o paciente tenha pedido uma hora específica.",
-            "Ofereça duas ou três opções de horário de cada vez, no total (não por dia nem por profissional), com dia da semana, data e hora (ex.: quarta 26/11 às 9h), "
+            "Ofereça duas opções de horário de cada vez, no total (não por dia nem por profissional), com dia da semana, data e hora (ex.: quarta 26/11 às 9h), "
             "de preferência no dia e período que o paciente pediu. Se não houver, ofereça o mais próximo. "
             "Nunca responda só que \"tem horários\" ou \"posso ver outro dia?\": cite sempre as opções concretas "
             "(ex.: \"Amanhã, terça 24/11, tenho 14h ou 15h com a Dra. Ana, ou 16h com o Dr. Fabio. Qual prefere?\"). "
@@ -883,6 +888,9 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
             "Quando o paciente escolher um dos horários, marque com marcar_consulta e só depois confirme para ele: "
             "dia, data, hora, profissional e endereço.",
             "Se a ferramenta disser que o horário não está mais livre, peça desculpas e ofereça outros.",
+        ] + ([f"Regra de encaixe da clínica: {conf['encaixe_regra']}. Se o caso do paciente cabe nessa regra e não há horário "
+              "livre hoje, ofereça um encaixe hoje, dentro do horário do profissional, e marque com marcar_consulta "
+              "e encaixe=true. Fora dessa regra, nunca encaixe."] if (conf.get("encaixe_regra") or "").strip() else []) + [
             "Para saber se o paciente já tem consulta marcada, use consultas_do_paciente.",
             "Remarcar: use consultas_do_paciente para achar a consulta (se houver mais de uma, pergunte qual), "
             "pergunte o dia e período que prefere, consulte ver_horarios_livres, ofereça as opções e, quando ele escolher, "
@@ -976,7 +984,8 @@ def interpretar_resposta(texto: str) -> tuple[str, str | None, dict | None]:
         partes = [x.strip() for x in m.group(1).split("|")] + [""] * 5
         pedido = {"nome": partes[0], "profissional": partes[1], "quando": partes[2],
                   "convenio": partes[3], "obs": partes[4]}
-    limpo = RE_DUV.sub("", RE_AG.sub("", RE_ENC.sub("", texto))).strip()
+    import oportunidades as OP
+    limpo = OP.limpar(RE_DUV.sub("", RE_AG.sub("", RE_ENC.sub("", texto)))).strip()
     limpo = re.sub(r"\n{3,}", "\n\n", limpo)
     return limpo, motivo, pedido
 
@@ -1045,7 +1054,9 @@ def ferramentas_agenda(conf: dict) -> list:
              "hora": {"type": "string", "description": "HH:MM, um dos horários livres"},
              "nome_paciente": {"type": "string"},
              "convenio": {"type": "string", "description": "Particular ou o nome do convênio"},
-             "observacao": {"type": "string", "description": "Opcional. Motivo ou observação, só se o paciente contou (não pergunte)."}},
+             "observacao": {"type": "string", "description": "Opcional. Motivo ou observação, só se o paciente contou (não pergunte)."},
+             "encaixe": {"type": "boolean", "description": "Só true para encaixe HOJE, fora da grade, quando o caso do paciente "
+                                                            "cabe na regra de encaixe da clínica. Padrão false."}},
              "required": ["profissional", "data", "hora", "nome_paciente"]}},
         {"name": "consultas_do_paciente",
          "description": "Lista as próximas consultas já marcadas para este paciente (deste número de WhatsApp), com o código de cada uma. "
@@ -1135,7 +1146,7 @@ def _escolher(hs: list, n: int, periodo: str = "") -> list:
     return _espalhar(hs, n)
 
 
-def sugestao_txt(por_prof: list, maximo: int = 3, periodo: str = "") -> str:
+def sugestao_txt(por_prof: list, maximo: int = 2, periodo: str = "") -> str:
     """por_prof: [(prof, {data: [horas]})]. Monta no maximo 'maximo' opcoes no total, ja escritas para o paciente."""
     com = [(p, d, hs) for p, res in por_prof for d, hs in list(res.items())[:1] if hs]
     if not com:
@@ -1147,7 +1158,7 @@ def sugestao_txt(por_prof: list, maximo: int = 3, periodo: str = "") -> str:
             escolha = [hora_falada(h) for h in _escolher(hs, n, periodo)]
             horas = escolha[0] if len(escolha) == 1 else ", ".join(escolha[:-1]) + " ou " + escolha[-1]
             partes.append(f"{dia_falado(d)} às {horas} com {nome_conversa(p['nome'])}")
-    return ("SUGESTÃO PARA OFERECER (no máximo 3 horários no total; escreva o dia exatamente assim): "
+    return (f"SUGESTÃO PARA OFERECER (no máximo {maximo} horários no total; escreva o dia exatamente assim): "
             + "; ".join(partes) + ".")
 
 
@@ -1264,9 +1275,19 @@ def executar_ferramenta(nome: str, ent: dict, ctx: dict) -> str:
             return "Data ou hora em formato inválido. Use AAAA-MM-DD e HH:MM."
         if not (ent.get("nome_paciente") or "").strip():
             return "Falta o nome do paciente. Pergunte antes de marcar."
+        encaixe = bool(ent.get("encaixe")) and bool((conf.get("encaixe_regra") or "").strip())
+        if encaixe and d != hoje:
+            return "Não marcado: encaixe só vale para hoje. Para outro dia, ofereça os horários livres."
+        if encaixe:
+            g = AG.grade(prof, d)
+            if not g:
+                return f"Não marcado: {prof['nome']} não atende hoje, então não dá para encaixar."
+            if not g[0] <= AG.minutos(hora) <= g[-1]:
+                return f"Não marcado: o encaixe precisa ser dentro do horário de {prof['nome']} hoje."
         ok, r = AG.reservar(slug, conf, prof, d, hora, {
             "paciente": ent.get("nome_paciente"), "tel": ctx["tel"], "convenio": ent.get("convenio"),
-            "obs": ent.get("observacao")}, sim=sim, por="assistente", origem="assistente")
+            "obs": ((ent.get("observacao") or "") + (" (encaixe)" if encaixe else "")).strip()},
+            sim=sim, encaixe=encaixe, por="assistente", origem="assistente")
         if not ok:
             if not AG.livres_no_dia(slug, conf, prof, d, sim):
                 r = f"{r} Motivo: {AG.motivo_sem_horario(slug, conf, prof, d, sim)}."
@@ -1812,6 +1833,10 @@ async def responder_paciente(slug: str, tel: str):
             f"Pedido de agendamento pelo WhatsApp.\nPaciente: {nome or fmt_tel(tel)} ({fmt_tel(tel)})\n"
             f"Com: {pedido['profissional'] or '-'}\nQuando: {pedido['quando'] or '-'}\n"
             f"Convênio: {pedido['convenio'] or '-'}\nConfirme com o paciente: {link}"))
+    import oportunidades as OP
+    OP.registrar(slug, tel, bruto)
+    for a in OP.avisos(bruto):
+        await avisar_recepcao(c, f"{a[:1].upper() + a[1:]}.\nPaciente: {nome or fmt_tel(tel)} ({fmt_tel(tel)})\nVer a conversa: {link}")
     if duvida and not motivo:
         import biblioteca as BIB
         await BIB.registrar_duvida(c, tel, nome, duvida)
@@ -2813,7 +2838,8 @@ def painel_agenda(d: str = "", v: str = "dia", prof: str = "", sim: int = 0, msg
                    'Simular. Elas não ocupam a agenda de verdade: nenhum paciente perde horário por causa delas.</p>'
                    '<form method="post" action="/painel/agenda/simulacao/apagar" style="margin-top:8px">'
                    '<button class="btn sec peq">Apagar reservas de simulação</button></form></div>')
-    corpo = f"{aviso}{controles}{miolo}{sim_ctl}{bloquear}{html_ag_pedidos_link(slug)}"
+    import painel_google as PG
+    corpo = f"{aviso}{controles}{miolo}{sim_ctl}{bloquear}{html_ag_pedidos_link(slug)}{PG.card(slug, todos)}"
     return html_resp(pagina("Agenda", corpo, s, "agenda", AG_CSS + '<meta http-equiv="refresh" content="120">'))
 
 
@@ -3310,6 +3336,7 @@ def painel_config(salvo: str = "", logo: str = "", s: dict = Depends(exigir_logi
         <div>{campo('ag_antecedencia_mudar_h', 'Remarcar ou cancelar pelo assistente até quantas horas antes', str(AG.ANTECEDENCIA_MUDAR_H_PADRAO))}</div>
       </div>
       <p style="font-size:13px;color:var(--txt2)">Mais perto da consulta que isso, o assistente passa o pedido de remarcar ou cancelar para a equipe.</p>
+      {campo('encaixe_regra', 'Quando o assistente pode encaixar no mesmo dia (vazio: nunca)', 'Paciente com dor pode ser encaixado no mesmo dia')}
       <label style="margin-top:14px;display:flex;gap:8px;align-items:flex-start;color:var(--tinta);font-size:14.5px"><input type="checkbox" name="atende_feriados" value="1"{' checked' if conf.get('atende_feriados') == '1' else ''} style="margin-top:4px">
         <span>A clínica atende em feriados nacionais (Natal, Ano-Novo, Sexta-feira Santa...)</span></label>
       <p style="font-size:13px;color:var(--txt2)">Desmarcado, o assistente não oferece horário nesses dias. Feriado da cidade ou do estado: use Bloquear horário na Agenda.</p>
@@ -3336,7 +3363,7 @@ async def painel_config_post(request: Request, s: dict = Depends(exigir_login)):
     f = await request.form()
     conf = obter_conf(slug)
     for ch in ("nome_assistente", "endereco", "funcionamento", "pagamento", "convenios", "encaminhar_quando", "extra",
-               "primeiro_preco", "condicao", "proximo_passo"):
+               "primeiro_preco", "condicao", "proximo_passo", "encaixe_regra"):
         conf[ch] = str(f.get(ch, "")).strip()[:4000]
     conf["emoji"] = "1" if f.get("emoji") else ""
     conf["atende_feriados"] = "1" if f.get("atende_feriados") else ""
@@ -3405,6 +3432,14 @@ def painel_senha_post(atual: str = Form(""), nova: str = Form(""), s: dict = Dep
 # ============================================================
 # ADMIN DA A GENTE ASSUME — cadastro de clinicas
 # ============================================================
+def html_uso(c: dict) -> str:
+    u = uso_do_mes(c)
+    txt = f"Mensagens do assistente em {u['mes']}: <b>{u['mensagens']}</b> de {u['limite']}"
+    if u["acima"]:
+        txt += f' · <b style="color:#9b1c1c">{u["acima"]} acima do limite (cerca de {fmt_reais(u["excedente_reais"])})</b>'
+    return txt
+
+
 def form_clinica(c: dict) -> str:
     def i(ch, rot, tipo="text", ex=""):
         return f'<label>{rot}</label><input type="{tipo}" name="{ch}" value="{esc(c.get(ch, ""))}" placeholder="{esc(ex)}">'
@@ -3505,6 +3540,7 @@ async def admin_clinica(slug: str, msg: str = "", admin: str = Depends(exigir_ad
     <div class="card"><h2>{esc(c['nome'])}</h2>
       <p style="font-size:14px">WhatsApp: <b>{esc(st['estado'])}</b>, {esc(st['detalhe'])}<br>
       Assistente: <b>{'ligado' if c.get('bot_ativo') else 'desligado'}</b><br>
+      {html_uso(c)}<br>
       Situação: <b>{esc(rotulo_situacao(c))}</b>{html_assinatura_admin(c)}</p>
       <label>Webhook "ao receber" desta clínica na Z-API</label>
       <input type="text" readonly value="{esc(url_webhook(c))}" onclick="this.select()">
@@ -3975,6 +4011,26 @@ def valor_plano() -> float | None:
         return None
 
 
+LIMITE_PADRAO = int(os.environ.get("LIMITE_MENSAGENS_MES", "12000"))   # ~10 profissionais, 40 atendimentos por dia
+PRECO_EXCEDENTE = 0.02                                                 # R$ por mensagem acima do limite
+
+
+def limite_mensagens(c: dict | None = None) -> int:
+    try:
+        v = int(str((c or {}).get("limite_mensagens") or obter_plano().get("limite") or LIMITE_PADRAO))
+        return v if v > 0 else LIMITE_PADRAO
+    except ValueError:
+        return LIMITE_PADRAO
+
+
+def uso_do_mes(c: dict, mes: str = "") -> dict:
+    mes = mes or agora().strftime("%Y-%m")
+    n = int(R.get(K(c["slug"], "msgs", mes)) or 0)
+    lim = limite_mensagens(c)
+    acima = max(0, n - lim)
+    return {"mes": mes, "mensagens": n, "limite": lim, "acima": acima, "excedente_reais": round(acima * PRECO_EXCEDENTE, 2)}
+
+
 def fmt_reais(v: float) -> str:
     return f"R$ {v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
@@ -3992,7 +4048,8 @@ def html_admin_plano() -> str:
       <div class="grid2"><div><label>Nome que aparece no Mercado Pago</label><input type="text" name="nome" value="{esc(p.get('nome', ''))}"></div>
       <div><label>Mensalidade em R$ (tudo incluído)</label><input type="text" name="valor" value="{esc(p.get('valor', ''))}" placeholder="ex.: 497"></div>
       <div><label>Instalação em R$ (só no primeiro pagamento por Pix ou cartão; 0 para não cobrar)</label><input type="text" name="instalacao" value="{esc(p.get('instalacao', ''))}" placeholder="ex.: 0"></div>
-      <div><label>Dias liberados por pagamento (Pix ou cartão)</label><input type="text" name="dias" value="{esc(p.get('dias', '') or 30)}" placeholder="30"></div></div>
+      <div><label>Dias liberados por pagamento (Pix ou cartão)</label><input type="text" name="dias" value="{esc(p.get('dias', '') or 30)}" placeholder="30"></div>
+      <div><label>Limite de mensagens do assistente por mês (acima disso, R$ 0,02 por mensagem)</label><input type="text" name="limite" value="{esc(p.get('limite', '') or LIMITE_PADRAO)}"></div></div>
       <p style="font-size:13px;color:var(--txt2);margin-top:8px">Vale para as próximas assinaturas. Quem já assinou continua no valor que assinou.
       {('Plano no Mercado Pago: <span class="mono">' + esc(p.get('mp_plan_id', '')) + '</span>') if p.get('mp_plan_id') else 'Ainda não criado no Mercado Pago.'}</p>
       <div style="margin-top:10px"><button class="btn sec">Salvar plano</button></div></form>"""
@@ -4005,7 +4062,8 @@ async def admin_plano(request: Request, admin: str = Depends(exigir_admin)):
         return str(f.get(ch, "")).strip().replace("R$", "").replace(",", ".").strip()
     R.set("cl:plano", json.dumps({**obter_plano(), "nome": str(f.get("nome", "")).strip()[:120] or "a gente assume",
                                   "valor": _num("valor"), "instalacao": _num("instalacao"),
-                                  "dias": so_digitos(f.get("dias", "")) or "30"}))
+                                  "dias": so_digitos(f.get("dias", "")) or "30",
+                                  "limite": so_digitos(f.get("limite", "")) or str(LIMITE_PADRAO)}))
     plano, erro = await garantir_plano_mp()
     msg = f"Plano salvo e criado no Mercado Pago ({plano['mp_plan_id']})." if plano else f"Plano salvo, mas: {erro}"
     return RedirectResponse("/admin/clinicas?msg=" + quote(msg), status_code=303)
