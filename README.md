@@ -237,6 +237,16 @@ O "WhatsApp da recepção" da clínica é tratado como o dono: o que ele manda p
 - **Depois:** "a consulta agora é R$ 180" ou "pode usar emoji" atualizam a ficha. Mensagem do dono que não é mudança de ficha segue como conversa normal.
 - Ficha nova: primeiro preço, condição antes de marcar, como o paciente marca, emoji (desligado por padrão).
 
+### Biblioteca de respostas (biblioteca.py)
+
+- O nicho tem uma biblioteca de modelos (admin, campo "Biblioteca"). A clínica adota, edita ou cria respostas em `/painel/respostas`. Só as aprovadas entram no prompt, com data e quem aprovou.
+- Quando o assistente não sabe, escreve `[DUVIDA: ...]`, avisa o paciente ("Vou confirmar e te respondo...") e segue atendendo. O responsável recebe a dúvida (com a sugestão do modelo, se houver), responde, o assistente leva a resposta ao paciente e pergunta "Posso responder sempre assim?". Uma pergunta por vez para o responsável.
+
+### Quais conversas o assistente assume (contatos.py)
+
+- Só quem nunca falou direto com o dono, ou não fala há mais de 6 meses. Mensagem pelo celular da clínica marca `ultimo_dono_em`; para contato novo, o histórico da Evolution é consultado.
+- Conversa claramente pessoal na primeira mensagem: não responde, avisa o dono e exclui o contato para sempre. No painel da conversa: "Nunca atender este contato" / "Voltar a atender".
+
 ---
 
 ## Área da clínica (clinicas.py)

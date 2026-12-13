@@ -525,7 +525,7 @@ async def configurar_webhook_zapi(c: dict) -> list:
 
 
 async def avisar_recepcao(c: dict, texto: str):
-    tel = so_digitos(c.get("recepcao_tel", ""))
+    tel = so_digitos(c.get("responsavel_tel") or c.get("recepcao_tel", ""))
     if tel:
         await enviar(c, tel, texto)
 
@@ -756,7 +756,9 @@ def _tom_antigo(nome_cl: str, nome_ass: str) -> list:
         f"Você é {nome_ass}, e atende pelo WhatsApp os pacientes da {nome_cl}.",
         "Fale em português do Brasil, com educação e calor humano, como uma boa recepcionista.",
         "No WhatsApp, seja breve: uma ou duas frases por mensagem, sem listas longas e sem emoji.",
-        "Nunca diga que é um robô ou um bot. Se perguntarem, diga que é o assistente virtual da clínica.",
+        f"Nunca se apresente como robô ou bot. Se perguntarem se é robô, não negue: \"Sou o atendimento digital da {nome_cl}. "
+        "Se preferir falar com alguém da equipe, eu chamo agora.\"",
+        "Nunca ofereça nada gratuito. Nunca fale de LGPD, termos ou consentimento na conversa.",
         "Escreva como uma boa recepcionista de verdade escreveria no WhatsApp: frases curtas, naturais e calorosas, "
         "do jeito que se fala. Nunca copie dados do cadastro para a mensagem: nada de listas de especialidades ou convênios, "
         "nem informações entre parênteses. Use só a informação que responde ao que o paciente precisa agora.",
@@ -1768,11 +1770,17 @@ async def responder_paciente(slug: str, tel: str):
     c = obter_clinica(slug)
     if not c or not c.get("bot_ativo") or c.get("desativada") or situacao(c) != "ativa":
         return
+    import contatos as CT
+    if not await CT.pode_assumir(c, tel):
+        return
     info = conv(slug, tel)
     if info["estado"] != "assistente":
         return
     msgs = mensagens_para_ia(slug, tel)
     if not msgs or msgs[-1]["role"] != "user":
+        return
+    if await CT.eh_conversa_pessoal(c, tel):
+        await CT.tratar_pessoal(c, tel, info.get("nome", ""))
         return
     dt = agora()
     conf = obter_conf(slug)
@@ -1890,6 +1898,8 @@ async def webhook_clinica(slug: str, chave: str, request: Request):
             return {"status": "ignorado"}   # foi o proprio assistente que enviou
         # alguem da clinica respondeu pelo celular: registra e pausa o assistente nessa conversa
         registrar_msg(slug, tel, "equipe", texto, autor="celular da clínica")
+        import contatos as CT
+        CT.registrar_dono(slug, tel)
         if conv(slug, tel)["estado"] != "humano":
             assumir(slug, tel, "celular da clínica")
         return {"status": "ok"}
@@ -1912,7 +1922,11 @@ async def webhook_clinica(slug: str, chave: str, request: Request):
 def _receber_paciente(c: dict, tel: str, texto: str, nome: str):
     slug = c["slug"]
     registrar_msg(slug, tel, "paciente", texto, nome=nome)
-    if c.get("bot_ativo") and situacao(c) == "ativa" and conv(slug, tel)["estado"] == "assistente":
+    info = conv(slug, tel)
+    # "humano" pelo celular da clinica tambem agenda: se o dono nao fala com ele ha 6 meses, o assistente volta
+    if c.get("bot_ativo") and situacao(c) == "ativa" and not info.get("excluido") and (
+            info["estado"] == "assistente"
+            or (info["estado"] == "humano" and info.get("assumido_por") in ("celular da clínica", "conversa do dono"))):
         agendar_resposta(slug, tel)
 
 
@@ -2452,12 +2466,22 @@ def painel_conversa(tel: str, s: dict = Depends(exigir_login)):
         acoes += (f'<form class="in" method="post" action="/painel/conversa/{tel}/devolver">'
                   f'<button class="btn sec">Devolver ao assistente</button></form> ')
     acoes += f'<a class="btn sec" href="https://wa.me/{tel}" target="_blank" rel="noopener">Abrir no WhatsApp</a>'
+    if info.get("excluido"):
+        acoes += (f' <form class="in" method="post" action="/painel/conversa/{tel}/incluir">'
+                  f'<button class="btn sec">Voltar a atender este contato</button></form>')
+    else:
+        acoes += (f' <form class="in" method="post" action="/painel/conversa/{tel}/excluir">'
+                  f'<button class="btn sec">Nunca atender este contato</button></form>')
     explica = {
         "assistente": "O assistente está respondendo esta conversa.",
         "aguardando": f"O assistente passou para a equipe ({esc(info.get('motivo') or 'sem motivo')}) e está pausado aqui. "
                       "Assuma e responda pelo WhatsApp da clínica.",
         "humano": f"Com {esc(info.get('assumido_por') or 'a equipe')}. O assistente não responde até alguém devolver a conversa.",
     }[e]
+    if info.get("excluido"):
+        explica = f"O assistente nunca responde este contato ({esc(info.get('excluido_motivo') or 'pedido da clínica')})."
+    elif info.get("assumido_por") == "conversa do dono":
+        explica = "Você falou com este contato nos últimos 6 meses: a conversa continua com você."
     consultas = AG.consultas_do_tel(slug, tel)
     lista_c = "".join(
         f'<p style="font-size:14px;margin:6px 0"><b>{esc(AG.quando_txt(x))}</b> com {esc(x["prof_nome"])} · '
@@ -2472,6 +2496,23 @@ def painel_conversa(tel: str, s: dict = Depends(exigir_login)):
     {card_c}
     <div class="card"><div class="chat">{''.join(bolhas) or '<div class="vazio">Sem mensagens.</div>'}</div></div>"""
     return html_resp(pagina("Conversa", corpo, s, "conversas", '<meta http-equiv="refresh" content="30">'))
+
+
+@router.post("/painel/conversa/{tel}/excluir")
+def painel_excluir(tel: str, s: dict = Depends(exigir_login)):
+    import contatos as CT
+    slug, tel = s["clinica"]["slug"], so_digitos(tel)
+    if R.exists(K(slug, "conv", tel)):
+        CT.excluir(slug, tel, f"pedido de {s['usuario'].get('nome') or s['usuario']['email']}")
+    return RedirectResponse(f"/painel/conversa/{tel}", status_code=303)
+
+
+@router.post("/painel/conversa/{tel}/incluir")
+def painel_incluir(tel: str, s: dict = Depends(exigir_login)):
+    import contatos as CT
+    slug, tel = s["clinica"]["slug"], so_digitos(tel)
+    CT.incluir(slug, tel)
+    return RedirectResponse(f"/painel/conversa/{tel}", status_code=303)
 
 
 @router.post("/painel/conversa/{tel}/assumir")
