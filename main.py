@@ -1279,6 +1279,7 @@ def base_html(titulo: str, conteudo: str, pagina_ativa: str = "") -> str:
         "usuarios":    ("Usuarios",    "/admin"),
         "leads":       ("Leads",       "/admin/leads"),
         "clinicas":    ("Clínicas",    "/admin/clinicas"),
+        "nichos":      ("Nichos",      "/admin/nichos"),
         "assinaturas": ("Assinaturas", "/admin/assinaturas"),
         "agenda":      ("Agenda",      "/admin/agenda"),
         "consultas":   ("Consultas",   "/admin/consultas"),
