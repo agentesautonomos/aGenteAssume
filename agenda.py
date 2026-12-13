@@ -32,6 +32,8 @@ from datetime import datetime, date, timedelta, timezone
 
 import redis
 
+import google_agenda as GA
+
 R = redis.from_url(os.environ.get("REDIS_URL", "redis://localhost:6379"), decode_responses=True)
 BR = timezone(timedelta(hours=-3))
 
@@ -243,7 +245,7 @@ def ocupados(slug: str, dia: date, prof_id: str, sim: bool = False, ignorar: str
         if x.get("tipo") != "bloqueio" and x.get("prof_id") != prof_id:
             continue
         out.append((minutos(x["inicio"]), minutos(x["fim"])))
-    return out
+    return out + GA.ocupados(slug, dia, prof_id)      # compromissos do Google Agenda, se conectado
 
 
 def _conflita(a: int, b: int, tomados: list) -> bool:
@@ -372,7 +374,21 @@ def reservar(slug: str, conf: dict, prof: dict, dia: date, hora: str, dados: dic
             "criado_em": agora_local().isoformat(timespec="seconds"), "criado_por": por,
         }
         _gravar(slug, it)
-        return True, it
+    return True, _google(slug, it)
+
+
+def _google(slug: str, it: dict) -> dict:
+    """Leva a mudanca para o Google Agenda (se conectado) e guarda o id do evento."""
+    if it.get("sim") or not GA.conectado(slug):
+        return it
+    gid = GA.sincronizar(slug, it)
+    if gid != it.get("google_id", ""):
+        with trava(slug):
+            atual = obter(slug, it["id"]) or it
+            atual["google_id"] = gid
+            _gravar(slug, atual)
+        it["google_id"] = gid
+    return it
 
 
 def mover(slug: str, conf: dict, iid: str, prof: dict, dia: date, hora: str,
@@ -391,7 +407,7 @@ def mover(slug: str, conf: dict, iid: str, prof: dict, dia: date, hora: str,
         it.setdefault("mudancas", []).append(
             {"em": agora_local().isoformat(timespec="seconds"), "por": por, "acao": "movida", "antes": antes})
         _gravar(slug, it)
-        return True, it
+    return True, _google(slug, it)
 
 
 def cancelar(slug: str, iid: str, por: str = "") -> dict | None:
@@ -402,7 +418,7 @@ def cancelar(slug: str, iid: str, por: str = "") -> dict | None:
         it["status"] = "cancelada"
         it.setdefault("mudancas", []).append({"em": agora_local().isoformat(timespec="seconds"), "por": por, "acao": "cancelada"})
         _gravar(slug, it)
-        return it
+    return _google(slug, it)
 
 
 def bloquear(slug: str, prof: dict | None, dia: date, ini: str, fim: str, motivo: str, por: str = "") -> tuple[bool, dict | str]:

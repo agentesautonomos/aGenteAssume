@@ -46,6 +46,8 @@ from admin_nichos import router as nichos_router
 app.include_router(nichos_router)
 from biblioteca import router as biblioteca_router
 app.include_router(biblioteca_router)
+from painel_google import router as google_router
+app.include_router(google_router)
 
 # ============================================================
 # REDIS

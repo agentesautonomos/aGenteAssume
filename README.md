@@ -247,6 +247,12 @@ O "WhatsApp da recepção" da clínica é tratado como o dono: o que ele manda p
 - Só quem nunca falou direto com o dono, ou não fala há mais de 6 meses. Mensagem pelo celular da clínica marca `ultimo_dono_em`; para contato novo, o histórico da Evolution é consultado.
 - Conversa claramente pessoal na primeira mensagem: não responde, avisa o dono e exclui o contato para sempre. No painel da conversa: "Nunca atender este contato" / "Voltar a atender".
 
+### Google Agenda (opcional: google_agenda.py, painel_google.py)
+
+A agenda principal é a nossa. Na Agenda do painel aparece "Integrar com o Google Agenda": com ele, cada consulta marcada, remarcada ou cancelada vai para o Google, e compromissos "ocupados" do Google ocupam o horário aqui (de todos os profissionais ou de um só).
+
+Para ligar: no Google Cloud, criar um cliente OAuth "Aplicativo da Web", ligar a Google Calendar API, cadastrar o retorno `{APP_URL}/painel/google/retorno` e pôr no Railway `GOOGLE_CLIENT_ID` e `GOOGLE_CLIENT_SECRET`. Sem elas o botão não aparece. Enquanto o app estiver em "teste" no Google, só os e-mails cadastrados como testadores conseguem conectar.
+
 ---
 
 ## Área da clínica (clinicas.py)

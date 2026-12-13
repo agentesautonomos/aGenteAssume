@@ -2828,7 +2828,8 @@ def painel_agenda(d: str = "", v: str = "dia", prof: str = "", sim: int = 0, msg
                    'Simular. Elas não ocupam a agenda de verdade: nenhum paciente perde horário por causa delas.</p>'
                    '<form method="post" action="/painel/agenda/simulacao/apagar" style="margin-top:8px">'
                    '<button class="btn sec peq">Apagar reservas de simulação</button></form></div>')
-    corpo = f"{aviso}{controles}{miolo}{sim_ctl}{bloquear}{html_ag_pedidos_link(slug)}"
+    import painel_google as PG
+    corpo = f"{aviso}{controles}{miolo}{sim_ctl}{bloquear}{html_ag_pedidos_link(slug)}{PG.card(slug, todos)}"
     return html_resp(pagina("Agenda", corpo, s, "agenda", AG_CSS + '<meta http-equiv="refresh" content="120">'))
 
 
