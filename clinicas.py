@@ -736,7 +736,8 @@ def montar_prompt(c: dict, conf: dict) -> str:
     p = []
     if parte1:
         p += ["=== PARTE 1: TOM E DIRETRIZ GERAL ===", NI.preencher(parte1, nome_cl),
-              f"Neste atendimento você é {nome_ass}, e atende pelo WhatsApp os clientes da {nome_cl}."]
+              f"Neste atendimento você é o atendimento da {nome_cl} no WhatsApp"
+              + (f" e se apresenta como {conf['nome_assistente']}." if conf.get("nome_assistente") else ".")]
     else:
         p += [x.replace(" e sem emoji", "") if conf.get("emoji") else x for x in _tom_antigo(nome_cl, nome_ass)]
     if parte3:
