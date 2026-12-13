@@ -263,6 +263,13 @@ Rodam a cada 5 minutos (loop ligado no `startup` do main.py):
 
 O horário de funcionamento vem da agenda dos profissionais (sem agenda: seg a sex 8h–18h).
 
+### Prospecção com os textos da Parte 2 (main.py)
+
+- Isca, ramos lento e rápido, perguntas extras, resposta à isca e fechamento da demonstração seguem a Parte 2 de dentistas. "Oi, boa tarde!" vira a saudação da hora.
+- Demonstração: depois de `DEMO_TROCAS` (padrão 3) respostas, o sistema pergunta "Quer continuar?". A conversão (2 opções, com 😉) só sai quando a pessoa pede para saber como funciona: o assistente marca `[CONVERSAO]`.
+- Nutrição do lead que parou: uma retomada de onde parou (1 dia; 2 dias depois da conversão), D+3, D+7 (com a média de resposta da cidade, se houver 3 ou mais medições) e, no fim, aviso para a equipe mandar o áudio do CEO. Só em horário comercial, uma por dia; quem responde volta para o começo; SAIR, "pagou" e conversa com a equipe param tudo.
+- Se o admin já salvou um texto próprio de isca ou de conversão, ele continua valendo: troque nas telas de leads.
+
 ---
 
 ## Área da clínica (clinicas.py)

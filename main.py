@@ -434,7 +434,7 @@ CONTATO_PEND_PREFIX = "contato_pendente:"
 DEMORA_PREFIX       = "demora:"
 LEAD_INFO_PREFIX    = "lead_info:"
 OI_TEXTO_KEY        = "config:isca_texto"
-OI_TEXTO_PADRAO     = "Vocês fazem clareamento? Quanto custa?"
+OI_TEXTO_PADRAO     = "Oi, boa tarde! Vocês fazem clareamento dental? Queria saber quanto custa e se tem vaga essa semana"
 DEMORA_LIMITE_MIN   = float(os.environ.get("DEMORA_LIMITE_MIN", "5"))
 
 
@@ -730,7 +730,7 @@ def montar_oi_texto(lead: dict) -> str:
     texto = texto.replace("{nome}", nome)
     texto = re.sub(r"[ \t]{2,}", " ", texto)
     texto = re.sub(r"\s+([!,.?])", r"\1", texto)
-    return texto.strip()
+    return _saudar(texto.strip())
 
 
 def obter_lead_info(tel: str) -> dict:
@@ -801,15 +801,16 @@ def processar_retorno_lead(telefone: str):
 SEP_MSG          = "\n\n<<<MSG>>>\n\n"   # separa mensagens que saem separadas no WhatsApp
 PITCH_KEY        = "config:pitch_conversao"
 PITCH_ENVIADO    = "pitch_enviado:"
-PITCH_PADRAO = (
+PITCH_PADRAO = (                       # Parte 2 do Francisco, "6. Conversao"
     "É isso que seu paciente deve receber, mesmo às 23h de um domingo.\n\n"
-    "E você não precisa ser refém do WhatsApp para isso acontecer.\n"
-    "Quer saber como?\n\n"
-    "A Gente Assume para você\n\n"
+    "E você não precisa ser refém do WhatsApp para isso acontecer.\n\n"
+    "A Gente Assume para você 😉\n\n"
     "1. Quero que vocês assumam\n"
-    "2. Quero ver mais um pouco\n"
-    "3. Tenho uma dúvida"
+    "2. Tenho uma dúvida"
 )
+PERGUNTA_CONTINUAR = ("Quer continuar? É só mandar outra pergunta como se fosse um paciente.\n\n"
+                      "Se preferir, paro por aqui e te conto como funciona.")
+RE_CONVERSAO = re.compile(r"\[\s*CONVERS[AÃ]O\s*\]", re.I)
 
 
 def obter_pitch() -> str:
@@ -827,7 +828,7 @@ def pitch_final_se_acabou(telefone: str, resposta_bot: str) -> str:
     """Se a resposta do bot encerra a simulacao ('fim da simulacao'), devolve a mensagem de venda
     escrita pelo sistema (com o custo real). Vazio se nao acabou, se ja foi enviada ou se o bot ja fez o pitch."""
     norm = _sem_acento(resposta_bot)
-    if "fim da simulacao" not in norm:
+    if "fim da simulacao" not in norm and not RE_CONVERSAO.search(resposta_bot or ""):
         return ""
     if "sem mensalidade" in norm or "mensalidade de r$" in norm or r.get(f"{PITCH_ENVIADO}{telefone}"):
         return ""
@@ -859,15 +860,24 @@ def frase_demora(telefone: str) -> str:
 FLOW_PREFIX      = "flow:"
 FLOW_TTL         = 60 * 60 * 24 * 30
 FLUXO_LIMITE_SEG = int(float(os.environ.get("FLUXO_LIMITE_MIN", "10")) * 60)   # lento x rapido
-DEMO_TROCAS      = int(os.environ.get("DEMO_TROCAS", "4"))                      # respostas da IA ate a conversao
+DEMO_TROCAS      = int(os.environ.get("DEMO_TROCAS", "3"))                      # respostas da IA ate o "Quer continuar?"
 TOQUE_HORAS      = float(os.environ.get("TOQUE_HORAS", "24"))                   # sem resposta -> toque
-PERGUNTAS_EXTRAS = ["Aceita convênio?", "Tem sábado?", "Dá pra parcelar?"]
+# Textos da Parte 2 do Francisco (dentistas, 11/12/2026)
+PERGUNTAS_EXTRAS = ["Dói fazer o clareamento?", "Vocês aceitam cartão parcelado?", "Precisa fazer limpeza antes?"]
 
-RESPOSTA_ISCA = ("Oi, tudo bem? Fazemos sim!\n\n"
-                 "Pra te passar o valor certinho: seria a primeira vez que você faz clareamento?")
+RESPOSTA_ISCA = ("Oi, boa tarde! Fazemos sim, o clareamento dental é um dos nossos procedimentos mais procurados.\n\n"
+                 "Pra eu te orientar direitinho, você já fez algum clareamento antes ou seria a primeira vez?")
 FECHO_DEMO = ("Na hora, sem ninguém parar o que está fazendo.\n\n"
               "E isso sem eu saber nada do seu negócio ainda. Com os seus preços e horários, eu resolvo tudo ali mesmo.\n\n"
-              "Agora me pergunta qualquer coisa como se fosse um paciente. Vamos ver como eu me saio.")
+              "Agora me pergunta qualquer coisa como se fosse um paciente. Vamos ver como eu me saio.\n\n"
+              "Vou responder como a Clínica AGA, com dados de exemplo.")
+
+
+def _saudar(txt: str) -> str:
+    """'boa tarde' dos textos fixos vira a saudacao da hora (bom dia ate 12h, boa tarde ate 18h, boa noite)."""
+    h = agora_brasilia().hour
+    certa = "bom dia" if h < 12 else ("boa tarde" if h < 18 else "boa noite")
+    return txt.replace("Oi, boa tarde!", f"Oi, {certa}!")
 
 
 def obter_flow(telefone: str):
@@ -915,7 +925,7 @@ def msgs_ramo_lento(seg) -> list:
         "E eu sei por quê: quem responde o WhatsApp está sempre no meio de outra coisa.\n\n"
         "Não dá pra largar, mas também não dá pra viver refém dele.\n\n"
         "Olha como esse paciente teria sido atendido:",
-        RESPOSTA_ISCA,
+        _saudar(RESPOSTA_ISCA),
         FECHO_DEMO,
     ]
 
@@ -925,11 +935,11 @@ def msgs_ramo_rapido(tempos: list) -> list:
     return [
         "Preciso te contar: essas perguntas fui eu que mandei, no lugar de um paciente.\n\n"
         f"E você mandou muito bem: resposta em {fmt_duracao(media)}, tudo certinho. Ou seja, o difícil você já tem.",
-        "Mas quanto do dia você está perdendo respondendo WhatsApp?\n\n"
-        "Cada mensagem é alguém parando o que está fazendo. E à noite e no fim de semana, ninguém responde.\n\n"
-        "Mas não precisa ser assim. Olha como ele poderia ter sido atendido a qualquer momento, "
+        "Mas isso tem um preço: você responde rápido porque está sempre de olho no celular.\n\n"
+        "Nunca dá pra largar de verdade. E à noite e no fim de semana, ou você responde, ou fica com aquilo na cabeça.\n\n"
+        "Não precisa ser assim. Olha como ele poderia ter sido atendido a qualquer momento, "
         "mesmo às 23h de um domingo qualquer:",
-        RESPOSTA_ISCA,
+        _saudar(RESPOSTA_ISCA),
         FECHO_DEMO,
     ]
 
@@ -940,7 +950,7 @@ def msgs_toque(fl: dict) -> list:
         "Imagino que você estava no meio do trabalho, e é isso mesmo: não dá pra viver no celular respondendo dúvida no WhatsApp.\n\n"
         "Mas esse paciente provavelmente já procurou outra clínica neste tempo.\n\n"
         "E não precisava ser assim. Olha como ele teria sido atendido:",
-        RESPOSTA_ISCA,
+        _saudar(RESPOSTA_ISCA),
         FECHO_DEMO,
     ]
 
@@ -1024,6 +1034,11 @@ def texto_preco() -> str:
     return f"mensalidade de R$ {reais}, sem fidelidade"
 
 
+def link_contratar(telefone: str) -> str:
+    _app = (os.environ.get("APP_URL") or BASE_URL).rstrip("/")
+    return f"{_app}/entrar?tel={re.sub(r'[^0-9]', '', telefone)}"
+
+
 def bloco_prospeccao(telefone: str) -> str:
     _, fl = obter_flow(telefone)
     if not fl or fl.get("fase") not in ("demo", "fim"):
@@ -1033,15 +1048,18 @@ def bloco_prospeccao(telefone: str) -> str:
            "NAO se apresente de novo, NAO repita o aviso e NAO use a MENSAGEM 1 do script do nicho. "
            "A pessoa e um profissional fazendo o papel de paciente: atenda-a como paciente e siga as mensagens 2, 3 e 4 do "
            "script do nicho, uma pergunta por vez, respondendo antes qualquer pergunta direta dela. "
-           "NAO escreva venda, NAO fale de custo, NAO escreva 'fim da simulacao' e NAO encerre a demo: "
-           "o SISTEMA encerra depois de algumas trocas e envia sozinho a mensagem final com as opcoes 1, 2 e 3.\n")
+           "Responda como a Clinica AGA, com os dados de exemplo da Parte 3, sem inventar nada fora dela. "
+           "NAO escreva venda e NAO fale de custo enquanto a pessoa estiver perguntando como paciente: quem decide o ritmo e ela. "
+           "Depois de algumas trocas o SISTEMA pergunta se ela quer continuar. "
+           "Quando a pessoa pedir para saber como funciona (ou disser para parar a demonstracao), escreva so uma frase de troca "
+           "de papel (\"Essa foi a Clinica AGA atendendo.\") e termine a mensagem com [CONVERSAO]: o SISTEMA envia a mensagem "
+           "de conversao com as opcoes 1 e 2.\n")
     if fl.get("fase") == "fim":
-        txt += ("A mensagem final com as opcoes JA foi enviada. Se a pessoa responder 1 (ou disser que quer contratar): "
-                "colete nome e melhor horario, uma pergunta por vez (ETAPA 5). "
-                "Se responder 2: diga que pode seguir perguntando como paciente e continue a simulacao. "
-                "Se responder 3 ou perguntar sobre o servico: responda curto e honesto (voce cuida do WhatsApp do negocio, "
-                f"responde os clientes 24h; {texto_preco()}) "
-                "e volte a oferecer as opcoes.\n")
+        txt += ("A mensagem de conversao com as opcoes JA foi enviada. Se a pessoa responder 1 (ou disser que quer contratar): "
+                f"mande o link {link_contratar(telefone)} para ela entrar com o proprio WhatsApp, pagar e conectar. "
+                "Se responder 2 ou fizer uma pergunta: responda curto e direto, como A Gente Assume "
+                f"(voce cuida do WhatsApp do negocio, responde os clientes 24h; {texto_preco()}), "
+                "e termine com \"Qual a sua proxima duvida?\", sem repetir o menu.\n")
     return txt + "=== FIM ===\n"
 
 
@@ -1407,15 +1425,21 @@ async def chamar_claude(telefone: str, mensagem_usuario: str) -> str:
     partes = ([prefixo_demora] if prefixo_demora else []) + [texto_bot]
     pitch = pitch_final_se_acabou(telefone, texto_bot)
     _chave_fl, _fl = obter_flow(telefone)
+    partes[-1] = RE_CONVERSAO.sub("", partes[-1]).strip()
+    continuar = ""
     if _fl and _fl.get("fase") == "demo":
         _fl["trocas"] = int(_fl.get("trocas", 0)) + 1
-        if not pitch and _fl["trocas"] >= DEMO_TROCAS:
-            pitch = pitch_forcado(telefone)
+        # Parte 2: depois de 3 ou 4 trocas, pergunta se quer continuar; a conversao so quando a pessoa pedir
+        if not pitch and _fl["trocas"] >= DEMO_TROCAS and not _fl.get("continuar_enviado"):
+            continuar = PERGUNTA_CONTINUAR
+            _fl["continuar_enviado"] = True
         if pitch:
             _fl["fase"] = "fim"
         salvar_flow(_chave_fl, _fl)
     if pitch:
         partes.append(pitch)
+    elif continuar:
+        partes.append(continuar)
     texto_resposta = "\n\n".join(partes)          # o que fica no historico
     salvar_mensagem(telefone, "assistant", texto_resposta)
 
@@ -3209,6 +3233,7 @@ async def _responder_apos_espera(telefone: str, seq: int):
                 salvar_mensagem(telefone, "assistant", MSG_NAO_QUERO)
                 await enviar_whatsapp(telefone, MSG_NAO_QUERO)
                 return
+            marcar_lead_falou(telefone)
             msgs_fluxo = fluxo_resposta(telefone, texto, chegada)
             if msgs_fluxo is not None:
                 resposta = SEP_MSG.join(msgs_fluxo)
@@ -3252,11 +3277,114 @@ async def _verificar_toques():
             print(f"ERRO toque {tel}: {e}")
 
 
+# ------------------------------------------------------------
+# Retomada e nutricao do lead (Parte 1 e Parte 2 do Francisco): depois que o lead respondeu e parou,
+# uma retomada de onde parou, D+3 e D+7 (contados da ultima mensagem dele) e, no fim, o audio do CEO
+# (roteiro em revisao: por enquanto a equipe recebe o aviso para mandar).
+# Sempre em horario comercial e no maximo uma por dia. Quem responde volta para o comeco.
+# ------------------------------------------------------------
+NUTRICAO_D3 = "A demonstração continua aqui.\n\nQuer mandar uma pergunta de paciente pra ver?"
+NUTRICAO_D7_FIM = "Se quiser sair na frente, responde SIM que a gente assume.\n\nPra não receber mais, responde SAIR."
+
+
+def marcar_lead_falou(telefone: str):
+    chave, fl = obter_flow(telefone)
+    if fl and fl.get("fase") in ("demo", "fim", "extras", "isca", "toque24"):
+        fl["ultima_lead"] = datetime.now().isoformat()
+        fl["nutricao"] = 0
+        fl.pop("nutricao_em", None)
+        salvar_flow(chave, fl)
+
+
+def media_resposta_cidade(cidade: str) -> int | None:
+    """Minutos medios da primeira resposta dos leads da mesma cidade (precisa de pelo menos 3)."""
+    if not cidade:
+        return None
+    tempos = []
+    for k in r.scan_iter(f"{DEMORA_PREFIX}*", count=500):
+        tel = k[len(DEMORA_PREFIX):]
+        if _sem_acento(obter_lead_info(tel).get("cidade", "")).strip() == _sem_acento(cidade).strip():
+            try:
+                tempos.append(int(r.get(k) or 0))
+            except ValueError:
+                pass
+    return round(sum(tempos) / len(tempos) / 60) if len(tempos) >= 3 else None
+
+
+def msg_retomada_lead(fl: dict) -> str:
+    if fl.get("fase") == "fim":
+        return "Ficou alguma dúvida sobre como funciona? Pode perguntar o que quiser."
+    if fl.get("continuar_enviado"):
+        return "Se quiser, me manda outra pergunta de paciente. Ou, se preferir, te conto em duas mensagens como funciona."
+    return "A demonstração ficou no meio, e a Clínica AGA está esperando a sua resposta. Quer continuar de onde parou?"
+
+
+def msg_d7(telefone: str) -> str:
+    cidade = obter_lead_info(telefone).get("cidade", "")
+    z = media_resposta_cidade(cidade)
+    if z:
+        return (f"Último toque: nas conversas com dentistas de {cidade}, a primeira resposta levou em média {z} minutos.\n\n"
+                + NUTRICAO_D7_FIM)
+    return "Último toque. " + NUTRICAO_D7_FIM
+
+
+def proxima_nutricao(telefone: str, fl: dict, agora: datetime) -> tuple[int, str] | None:
+    """(nova etapa, mensagem) ou None. Etapa 4 = audio do CEO (aviso para a equipe)."""
+    if fl.get("fase") not in ("demo", "fim") or not fl.get("ultima_lead"):
+        return None
+    if fl.get("nutricao_em", "")[:10] == agora.date().isoformat():
+        return None                                # no maximo uma por dia
+    dias = (agora - datetime.fromisoformat(fl["ultima_lead"])).total_seconds() / 86400
+    etapa = int(fl.get("nutricao", 0))
+    espera_1 = 2 if fl.get("fase") == "fim" else 1
+    if etapa == 0 and dias >= espera_1:
+        return 1, msg_retomada_lead(fl)
+    if etapa == 1 and dias >= 3:
+        return 2, NUTRICAO_D3
+    if etapa == 2 and dias >= 7:
+        return 3, msg_d7(telefone)
+    if etapa == 3 and dias >= 8:
+        return 4, ""
+    return None
+
+
+async def _verificar_nutricao():
+    if not horario_comercial():
+        return
+    agora = datetime.now()
+    for chave in r.keys(f"{FLOW_PREFIX}*"):
+        tel = chave[len(FLOW_PREFIX):]
+        try:
+            fl = json.loads(r.get(chave) or "{}")
+            prox = proxima_nutricao(tel, fl, agora)
+            if not prox:
+                continue
+            async with _lock_conversa(tel):
+                fl = json.loads(r.get(chave) or "{}")
+                prox = proxima_nutricao(tel, fl, agora)
+                f = obter_funil(tel) or {}
+                if not prox or esta_bloqueado(tel) or em_humano(tel) or f.get("status") in ("pagou", "nao_quero"):
+                    continue
+                etapa, msg = prox
+                fl["nutricao"] = etapa
+                fl["nutricao_em"] = agora.isoformat()
+                salvar_flow(chave, fl)          # marca antes de enviar: nunca duplica
+                if msg:
+                    salvar_mensagem(tel, "assistant", msg)
+                    await enviar_whatsapp(tel, msg)
+                else:
+                    await _avisar_equipe(f"Lead {tel} terminou a nutrição sem responder: hora do áudio do CEO.",
+                                         "Áudio do CEO")
+        except Exception as e:
+            print(f"ERRO nutricao {tel}: {e}")
+
+
 async def _loop_toques():
     while True:
         await asyncio.sleep(60)
         try:
             await _verificar_toques()
+            await _verificar_nutricao()
         except Exception as e:
             print(f"ERRO loop toques: {e}")
 
