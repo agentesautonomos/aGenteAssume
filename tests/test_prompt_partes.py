@@ -1,0 +1,104 @@
+"""Prompt em 3 partes (handoff do Francisco): Parte 1 global, Parte 3 por nicho, admin de nichos e texto do preço."""
+import base64
+import importlib
+
+import fakeredis
+import pytest
+import redis
+from fastapi.testclient import TestClient
+
+import clinicas as CL
+import nichos as NI
+from conftest import CLINICA
+
+
+def test_sem_partes_o_prompt_continua_o_de_antes(conf):
+    p = CL.montar_prompt(CLINICA, conf)
+    assert p.startswith("Você é assistente da Clínica Sorriso")
+    assert "=== COMO CONDUZIR A CONVERSA ===" in p and "PARTE 1" not in p
+
+
+def test_parte1_troca_o_tom_e_parte3_troca_o_manual(conf):
+    NI.salvar_parte1("Oi! Aqui é da {negócio}. Nunca ofereça nada gratuito.")
+    p = CL.montar_prompt(CLINICA, conf)
+    assert "Aqui é da Clínica Sorriso" in p and "{negócio}" not in p
+    assert "como uma boa recepcionista" not in p          # tom antigo saiu
+    assert "=== COMO CONDUZIR A CONVERSA ===" in p        # sem Parte 3, manual antigo fica
+    n = NI.obter_nicho("dentistas")
+    n["parte3"] = "MANUAL DENTISTAS"
+    NI.salvar_nicho(n)
+    p = CL.montar_prompt(CLINICA, conf)
+    assert "MANUAL DENTISTAS" in p and "=== COMO CONDUZIR A CONVERSA ===" not in p
+    # ficha, agenda e encaminhamento continuam
+    assert "Rua das Flores" in p and "ver_horarios_livres" in p and "[ENCAMINHAR:" in p
+
+
+def test_clinica_usa_a_parte3_do_proprio_nicho(conf):
+    NI.salvar_nicho({"id": "oficinas", "nome": "oficinas", "parte3": "MANUAL OFICINA"})
+    n = NI.obter_nicho("dentistas")
+    n["parte3"] = "MANUAL DENTISTAS"
+    NI.salvar_nicho(n)
+    p = CL.montar_prompt({**CLINICA, "nicho": "oficinas"}, conf)
+    assert "MANUAL OFICINA" in p and "MANUAL DENTISTAS" not in p
+
+
+def test_parte2_vira_arquivo_de_nicho_e_vazio_nao_apaga(ambiente):
+    ambiente.set("config:arquivo:nicho_dentistas", "script antigo")
+    n = NI.obter_nicho("dentistas")
+    assert n["parte2"] == "script antigo"                 # mostra o que ja existia
+    n["parte2"] = ""
+    NI.salvar_nicho(n)
+    assert ambiente.get("config:arquivo:nicho_dentistas") == "script antigo"
+    n["parte2"] = "PARTE 2 NOVA"
+    NI.salvar_nicho(n)
+    assert ambiente.get("config:arquivo:nicho_dentistas") == "PARTE 2 NOVA"
+    assert NI.nicho_do_arquivo("nicho_dentistas")["id"] == "dentistas"
+
+
+@pytest.fixture
+def cli(monkeypatch, ambiente):
+    monkeypatch.setenv("ADMIN_USER", "adm")
+    monkeypatch.setenv("ADMIN_PASS", "senha")
+    monkeypatch.setattr(redis, "from_url", lambda *a, **k: ambiente)
+    import main
+    main = importlib.reload(main)
+    monkeypatch.setattr(CL, "ADMIN_USER", "adm", raising=False)
+    monkeypatch.setattr(CL, "ADMIN_PASS", "senha", raising=False)
+    return main, TestClient(main.app, headers={"Authorization": "Basic " + base64.b64encode(b"adm:senha").decode()})
+
+
+def test_admin_sobe_parte1_e_parte3_por_arquivo(cli):
+    main, c = cli
+    r = c.post("/admin/nichos/parte1", files={"parte1_arquivo": ("p1.txt", "TOM GERAL".encode(), "text/plain")},
+               data={"parte1": "ignorado"})
+    assert r.status_code == 200 and NI.obter_parte1() == "TOM GERAL"
+    assert "TOM GERAL" in c.get("/admin/nichos").text
+    r = c.post("/admin/nichos/dentistas", data={"nome": "dentistas", "cliente": "paciente", "ficticio": "Clínica AGA",
+                                                "parte2": "FLUXO", "parte3": "colado"},
+               files={"parte3_arquivo": ("p3.txt", "MANUAL".encode(), "text/plain")})
+    assert r.status_code == 200
+    n = NI.obter_nicho("dentistas")
+    assert n["parte3"] == "MANUAL" and n["parte2"] == "FLUXO"
+    assert c.get("/admin/nichos/dentistas/baixar/parte3").text == "MANUAL"
+    assert TestClient(main.app).get("/admin/nichos").status_code == 401
+
+
+def test_admin_cria_nicho_novo(cli):
+    main, c = cli
+    r = c.post("/admin/nichos/novo", data={"nome": "Oficinas Mecânicas"}, follow_redirects=False)
+    assert r.headers["location"] == "/admin/nichos/oficinas_mecanicas"
+    assert "oficinas_mecanicas" in [n["id"] for n in NI.listar_nichos()]
+
+
+def test_texto_de_venda_fala_mensalidade_e_nao_consumo(cli):
+    main, c = cli
+    assert main.texto_preco() == "mensalidade de R$ 89, sem fidelidade"
+    CL.R.set("cl:plano", '{"valor": "99.90"}')
+    assert main.texto_preco() == "mensalidade de R$ 99,90, sem fidelidade"
+
+
+def test_telas_do_admin_abrem(cli):
+    main, c = cli
+    assert c.get("/admin/nichos/dentistas").status_code == 200
+    assert c.get("/admin/nichos/nao_existe").status_code == 404
+    assert "/admin/nichos" in c.get("/admin/clinicas").text

@@ -220,6 +220,18 @@ Se o usuario quiser agendar uma sessao, envie:
 
 ---
 
+## Prompt em 3 partes e nichos (nichos.py, admin_nichos.py)
+
+Em `/admin/nichos`:
+- **Parte 1** (tom e diretriz geral): um texto só, para todos os nichos. Entra no começo do prompt do atendimento das clínicas e do número de vendas. `{negócio}` vira o nome da clínica.
+- **Nichos**: cada um guarda nome no plural, como chamam quem compra, negócio fictício da demonstração, frases do nicho, **Parte 2** (fluxo de prospecção), **Parte 3** (manual do atendimento) e as perguntas da ativação. Dá para colar o texto ou subir o `.txt`.
+- A Parte 2 é gravada como o arquivo `nicho_{id}` que a prospecção já usa. A Parte 3 entra no atendimento das clínicas do nicho e na demonstração do número de vendas.
+- Cada clínica tem um nicho (padrão `dentistas`), escolhido em `/admin/clinicas/{slug}`.
+
+Atendimento = Parte 1 + Parte 3 + ficha da clínica + regras da agenda e do encaminhamento. Enquanto a Parte 1 ou a Parte 3 estiverem vazias, vale o texto que já estava no código.
+
+---
+
 ## Área da clínica (clinicas.py)
 
 Atendimento de pacientes por clínica, com login próprio. Fica em `clinicas.py` e não mexe no fluxo de prospecção (`/webhook`, `/admin/leads`, `/api/leads`).

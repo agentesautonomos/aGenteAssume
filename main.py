@@ -42,6 +42,8 @@ security = HTTPBasic()
 # Area da clinica (login por clinica, painel, atendimento de pacientes) — ver clinicas.py
 from clinicas import router as clinicas_router
 app.include_router(clinicas_router)
+from admin_nichos import router as nichos_router
+app.include_router(nichos_router)
 
 # ============================================================
 # REDIS
@@ -823,7 +825,7 @@ def pitch_final_se_acabou(telefone: str, resposta_bot: str) -> str:
     norm = _sem_acento(resposta_bot)
     if "fim da simulacao" not in norm:
         return ""
-    if "sem mensalidade" in norm or r.get(f"{PITCH_ENVIADO}{telefone}"):
+    if "sem mensalidade" in norm or "mensalidade de r$" in norm or r.get(f"{PITCH_ENVIADO}{telefone}"):
         return ""
     r.set(f"{PITCH_ENVIADO}{telefone}", "1")
     return obter_pitch().replace("{CONSUMO}", consumo_texto(telefone))
@@ -1004,6 +1006,20 @@ def pitch_forcado(telefone: str) -> str:
     return obter_pitch().replace("{CONSUMO}", consumo_texto(telefone))
 
 
+PRECO_PADRAO = 89.0
+
+
+def texto_preco() -> str:
+    """O que o assistente de vendas diz do preco: o valor do card Plano em /admin/clinicas (padrao R$ 89)."""
+    try:
+        from clinicas import valor_plano
+        v = valor_plano() or PRECO_PADRAO
+    except Exception:
+        v = PRECO_PADRAO
+    reais = f"{v:.2f}".replace(".", ",").replace(",00", "")
+    return f"mensalidade de R$ {reais}, sem fidelidade"
+
+
 def bloco_prospeccao(telefone: str) -> str:
     _, fl = obter_flow(telefone)
     if not fl or fl.get("fase") not in ("demo", "fim"):
@@ -1020,7 +1036,7 @@ def bloco_prospeccao(telefone: str) -> str:
                 "colete nome e melhor horario, uma pergunta por vez (ETAPA 5). "
                 "Se responder 2: diga que pode seguir perguntando como paciente e continue a simulacao. "
                 "Se responder 3 ou perguntar sobre o servico: responda curto e honesto (voce cuida do WhatsApp do negocio, "
-                "responde os clientes 24h; sem mensalidade pelo uso da IA, paga so o que consumir; os valores sao combinados em proposta) "
+                f"responde os clientes 24h; {texto_preco()}) "
                 "e volte a oferecer as opcoes.\n")
     return txt + "=== FIM ===\n"
 
@@ -1356,6 +1372,19 @@ async def chamar_claude(telefone: str, mensagem_usuario: str) -> str:
         if conteudo_nicho:
             bloco_nicho = (f"\n\n=== SCRIPT DO NICHO ATUAL ({nicho}) — siga este script ===\n"
                            f"{conteudo_nicho}\n=== FIM DO SCRIPT DO NICHO ===\n")
+
+    # Prompt em 3 partes (nichos.py): Parte 1 global antes de tudo; Parte 2 = arquivo do nicho (acima);
+    # Parte 3 do nicho para a demonstracao, com o negocio ficticio. Partes vazias: nada muda.
+    import nichos as NI
+    _parte1 = NI.obter_parte1().strip()
+    if _parte1:
+        prompt_base = ("=== PARTE 1: TOM E DIRETRIZ GERAL ===\n" + NI.preencher(_parte1, "A Gente Assume")
+                       + "\n=== FIM DA PARTE 1 ===\n\n" + prompt_base)
+    _cad = NI.nicho_do_arquivo(nicho)
+    if _cad and (_cad.get("parte3") or "").strip():
+        _fic = _cad.get("ficticio") or "o negocio de exemplo"
+        bloco_nicho += (f"\n\n=== PARTE 3: MANUAL DO ATENDIMENTO (use na demonstracao, como {_fic}) ===\n"
+                        f"{NI.preencher(_cad['parte3'], _fic)}\n=== FIM DA PARTE 3 ===\n")
 
     prefixo_demora = frase_demora(telefone)
     bloco_contato = bloco_primeiro_contato(telefone) + bloco_area_livre(telefone, nicho) + bloco_prospeccao(telefone)

@@ -41,6 +41,7 @@ from urllib.parse import quote
 import httpx
 import redis
 import agenda as AG
+import nichos as NI
 import whatsapp_provedor as WA
 from anthropic import Anthropic
 from fastapi import APIRouter, Request, Depends, HTTPException, Form, UploadFile, File
@@ -722,9 +723,32 @@ def nome_conversa(nome: str) -> str:
 
 
 def montar_prompt(c: dict, conf: dict) -> str:
+    """Parte 1 (global) + Parte 3 (do nicho da clínica) + ficha da clínica + regras da agenda e do encaminhamento.
+    Se a Parte 1 estiver vazia, usa o texto de tom que já existia; se a Parte 3 estiver vazia, usa o
+    "COMO CONDUZIR A CONVERSA" que já existia."""
     nome_cl = c.get("nome", "a clínica")
     nome_ass = conf.get("nome_assistente") or f"assistente da {nome_cl}"
-    p = [
+    parte1 = NI.obter_parte1().strip()
+    parte3 = (NI.nicho_da_clinica(c).get("parte3") or "").strip()
+    p = []
+    if parte1:
+        p += ["=== PARTE 1: TOM E DIRETRIZ GERAL ===", NI.preencher(parte1, nome_cl),
+              f"Neste atendimento você é {nome_ass}, e atende pelo WhatsApp os clientes da {nome_cl}."]
+    else:
+        p += _tom_antigo(nome_cl, nome_ass)
+    if parte3:
+        p += ["", "=== PARTE 3: MANUAL DO ATENDIMENTO ===", NI.preencher(parte3, nome_cl)]
+    p += [
+        "",
+        "=== A CLÍNICA ===",
+        f"Nome: {nome_cl}",
+    ]
+    _ficha_e_regras(p, c, conf, nome_cl, bool(parte3))
+    return "\n".join(p)
+
+
+def _tom_antigo(nome_cl: str, nome_ass: str) -> list:
+    return [
         f"Você é {nome_ass}, e atende pelo WhatsApp os pacientes da {nome_cl}.",
         "Fale em português do Brasil, com educação e calor humano, como uma boa recepcionista.",
         "No WhatsApp, seja breve: uma ou duas frases por mensagem, sem listas longas e sem emoji.",
@@ -737,10 +761,10 @@ def montar_prompt(c: dict, conf: dict) -> str:
         "Nunca invente informação: preço, horário, convênio ou procedimento que não está abaixo. "
         "Se não souber, diga que vai passar para a equipe e encaminhe.",
         "Não dê diagnóstico nem orientação de tratamento. Em dor forte, sangramento ou urgência, encaminhe na hora.",
-        "",
-        "=== A CLÍNICA ===",
-        f"Nome: {nome_cl}",
     ]
+
+
+def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool):
     for rot, ch in (("Endereço", "endereco"), ("Funcionamento", "funcionamento"),
                     ("Convênios aceitos pela clínica", "convenios"), ("Formas de pagamento", "pagamento")):
         if conf.get(ch):
@@ -760,7 +784,7 @@ def montar_prompt(c: dict, conf: dict) -> str:
                     p.append(f"  {rot}: {x[ch]}")
     if conf.get("extra"):
         p += ["", "=== OUTRAS INFORMAÇÕES E REGRAS DA CLÍNICA ===", conf["extra"]]
-    p += [
+    p += [] if tem_parte3 else [
         "",
         "=== COMO CONDUZIR A CONVERSA ===",
         "Antes de tudo, responda o que o paciente perguntou: se perguntou de um convênio, diga se atende ou não; "
@@ -887,7 +911,6 @@ def montar_prompt(c: dict, conf: dict) -> str:
         "[ENCAMINHAR: motivo em poucas palavras]",
         "Mensagens marcadas como [equipe da clínica] foram escritas por uma pessoa da equipe; siga o que ela combinou.",
     ]
-    return "\n".join(p)
 
 
 # ============================================================
@@ -3261,7 +3284,14 @@ def form_clinica(c: dict) -> str:
       <div>{i('zapi_instance', 'Z-API Instance ID')}</div>
       <div>{i('zapi_token', 'Z-API Token')}</div>
       <div>{i('zapi_client_token', 'Z-API Client Token')}</div>
+      <div><label>Nicho (define a Parte 3 do prompt)</label><select name="nicho">{_opts_nicho(c)}</select></div>
     </div>"""
+
+
+def _opts_nicho(c: dict) -> str:
+    atual = c.get("nicho") or NI.NICHO_PADRAO
+    return "".join(f'<option value="{esc(n["id"])}"{" selected" if n["id"] == atual else ""}>{esc(n.get("nome") or n["id"])}</option>'
+                   for n in NI.listar_nichos())
 
 
 @router.get("/admin/clinicas", response_class=HTMLResponse)
@@ -3279,7 +3309,7 @@ async def admin_clinicas(msg: str = "", admin: str = Depends(exigir_admin)):
     tabela = ("<table><tr><th>Clínica</th><th>WhatsApp</th><th>Assistente</th><th>Usuários</th><th>Situação</th></tr>"
               + "".join(linhas) + "</table>") if linhas else '<div class="vazio">Nenhuma clínica assinante ainda.</div>'
     aviso = f'<div class="aviso">{esc(msg)}</div>' if msg else ""
-    corpo = f"""<p style="margin-bottom:12px"><a href="/admin">Painel admin</a></p>{aviso}
+    corpo = f"""<p style="margin-bottom:12px"><a href="/admin">Painel admin</a> · <a href="/admin/nichos">Nichos e prompt (Partes 1, 2 e 3)</a></p>{aviso}
     {html_admin_etapas()}
     {html_leads()}
     <div class="card"><h2>Clínicas (assinantes)</h2>{tabela}</div>
@@ -3315,6 +3345,8 @@ async def admin_clinica_nova(request: Request, admin: str = Depends(exigir_admin
          "criado_em": agora().isoformat(timespec="seconds")}
     for ch in ("recepcao_tel", "zapi_instance", "zapi_token", "zapi_client_token"):
         c[ch] = str(f.get(ch, "")).strip()
+    if NI.obter_nicho(str(f.get("nicho", ""))):
+        c["nicho"] = str(f.get("nicho"))
     salvar_clinica(c)
     salvar_usuario({"email": email, "nome": str(f.get("u_nome", "")).strip(), "slug": slug, "hash": hash_senha(senha)})
     return RedirectResponse(f"/admin/clinicas/{slug}?msg=Clinica+criada.", status_code=303)
@@ -3646,6 +3678,8 @@ async def admin_clinica_salvar(slug: str, request: Request, admin: str = Depends
     f = await request.form()
     for ch in ("nome", "recepcao_tel", "zapi_instance", "zapi_token", "zapi_client_token"):
         c[ch] = str(f.get(ch, "")).strip()
+    if NI.obter_nicho(str(f.get("nicho", ""))):
+        c["nicho"] = str(f.get("nicho"))
     c["desativada"] = bool(f.get("desativada"))
     if f.get("situacao") in SITUACOES:
         c["situacao"] = f.get("situacao")
