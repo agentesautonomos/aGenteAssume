@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import agenda as AG          # noqa: E402
 import clinicas as CL        # noqa: E402
+import nichos as NI          # noqa: E402
 
 SLUG = "teste"
 
@@ -65,6 +66,7 @@ def ambiente(monkeypatch):
     r = fakeredis.FakeRedis(decode_responses=True)
     monkeypatch.setattr(AG, "R", r)
     monkeypatch.setattr(CL, "R", r)
+    monkeypatch.setattr(NI, "R", r)
     monkeypatch.setattr(AG, "datetime", _DT)
     monkeypatch.setattr(CL, "datetime", _DT)
     Relogio.instante = datetime(2026, 11, 23, 13, 0, tzinfo=timezone.utc)

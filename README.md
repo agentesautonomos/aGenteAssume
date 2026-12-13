@@ -220,6 +220,35 @@ Se o usuario quiser agendar uma sessao, envie:
 
 ---
 
+## Prompt em 3 partes e nichos (nichos.py, admin_nichos.py)
+
+Em `/admin/nichos`:
+- **Parte 1** (tom e diretriz geral): um texto só, para todos os nichos. Entra no começo do prompt do atendimento das clínicas e do número de vendas. `{negócio}` vira o nome da clínica.
+- **Nichos**: cada um guarda nome no plural, como chamam quem compra, negócio fictício da demonstração, frases do nicho, **Parte 2** (fluxo de prospecção), **Parte 3** (manual do atendimento) e as perguntas da ativação. Dá para colar o texto ou subir o `.txt`.
+- A Parte 2 é gravada como o arquivo `nicho_{id}` que a prospecção já usa. A Parte 3 entra no atendimento das clínicas do nicho e na demonstração do número de vendas.
+- Cada clínica tem um nicho (padrão `dentistas`), escolhido em `/admin/clinicas/{slug}`.
+
+Atendimento = Parte 1 + Parte 3 + ficha da clínica + regras da agenda e do encaminhamento. Enquanto a Parte 1 ou a Parte 3 estiverem vazias, vale o texto que já estava no código.
+
+### Ativação e ficha pelo WhatsApp (dono.py)
+
+O "WhatsApp da recepção" da clínica é tratado como o dono: o que ele manda para o número da clínica não vira conversa de paciente.
+- **Ativação:** na primeira conexão (ou pelo botão em Configurações), o assistente manda 7 perguntas, uma por vez. As perguntas vêm do nicho (campo "Perguntas da ativação", uma por linha) ou do padrão. Endereço e horários já conhecidos vão como sugestão para só confirmar; preço, condição e pagamento nunca são sugeridos.
+- **Depois:** "a consulta agora é R$ 180" ou "pode usar emoji" atualizam a ficha. Mensagem do dono que não é mudança de ficha segue como conversa normal.
+- Ficha nova: primeiro preço, condição antes de marcar, como o paciente marca, emoji (desligado por padrão).
+
+### Biblioteca de respostas (biblioteca.py)
+
+- O nicho tem uma biblioteca de modelos (admin, campo "Biblioteca"). A clínica adota, edita ou cria respostas em `/painel/respostas`. Só as aprovadas entram no prompt, com data e quem aprovou.
+- Quando o assistente não sabe, escreve `[DUVIDA: ...]`, avisa o paciente ("Vou confirmar e te respondo...") e segue atendendo. O responsável recebe a dúvida (com a sugestão do modelo, se houver), responde, o assistente leva a resposta ao paciente e pergunta "Posso responder sempre assim?". Uma pergunta por vez para o responsável.
+
+### Quais conversas o assistente assume (contatos.py)
+
+- Só quem nunca falou direto com o dono, ou não fala há mais de 6 meses. Mensagem pelo celular da clínica marca `ultimo_dono_em`; para contato novo, o histórico da Evolution é consultado.
+- Conversa claramente pessoal na primeira mensagem: não responde, avisa o dono e exclui o contato para sempre. No painel da conversa: "Nunca atender este contato" / "Voltar a atender".
+
+---
+
 ## Área da clínica (clinicas.py)
 
 Atendimento de pacientes por clínica, com login próprio. Fica em `clinicas.py` e não mexe no fluxo de prospecção (`/webhook`, `/admin/leads`, `/api/leads`).

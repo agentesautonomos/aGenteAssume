@@ -1,0 +1,202 @@
+"""
+Conversa com o dono pelo WhatsApp (handoff do Francisco: "Ativação: 7 confirmações pelo WhatsApp").
+
+O dono é o número cadastrado como "WhatsApp da recepção" (recepcao_tel). Quando ele escreve para o número
+da clínica, a mensagem não é tratada como paciente: vem para cá.
+
+- Ativação: 7 perguntas, uma por vez, com os temas fixos. A pergunta de cada tema vem do nicho
+  (campo "perguntas_ativacao", uma por linha); sem isso, usa PERGUNTAS_PADRAO. Endereço e horários,
+  quando a gente já conhece (captação, conversa de vendas, ficha), vão como sugestão para só confirmar.
+  Preço, condição e pagamento nunca são sugeridos. Não se cita a fonte.
+- Fora da ativação: "a consulta agora é R$ 180" atualiza a ficha (a IA só aponta o campo e o valor).
+
+Estado: cl:{slug}:ativacao (hash: etapa 1..7, inicio, fim, sugestao).
+"""
+import re
+import unicodedata
+
+import clinicas as CL
+import nichos as NI
+
+# (campo da ficha, tema, pergunta padrao, pode sugerir?)
+TEMAS = [
+    ("responsavel", "Quem responde o que a gente não souber",
+     "Quando um paciente perguntar algo que a gente ainda não sabe responder, para quem eu pergunto? "
+     "Pode ser você mesmo ou outro número.", False),
+    ("endereco", "Onde o cliente encontra o negócio", "Qual é o endereço da clínica?", True),
+    ("funcionamento", "Horários", "Quais são os horários de atendimento?", True),
+    ("primeiro_preco", "O primeiro preço que todo mundo pergunta",
+     "Quanto custa a consulta ou avaliação? É a pergunta que mais chega.", False),
+    ("condicao", "A condição que todo cliente precisa saber antes de fechar",
+     "Vocês atendem convênio? Se sim, quais?", False),
+    ("pagamento", "Formas de pagamento", "Quais formas de pagamento vocês aceitam?", False),
+    ("proximo_passo", "Como o próximo passo acontece",
+     "Como o paciente marca: eu marco direto na agenda, ou anoto o pedido e vocês confirmam?", False),
+]
+CAMPOS_FICHA = {t[0]: t[1] for t in TEMAS} | {"convenios": "Convênios aceitos", "emoji": "Usar emoji (sim ou não)"}
+
+_SIM = re.compile(r"^(sim|s|isso|isso mesmo|certo|correto|ok|okay|pode|pode ser|confirmo|confirmado|exato|esta certo|ta certo|"
+                  r"perfeito|isso ai|ta|beleza|positivo)[.! ]*$")
+
+
+def _norm(t: str) -> str:
+    t = unicodedata.normalize("NFKD", t or "").encode("ascii", "ignore").decode().lower().strip()
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]+", " ", t)).strip()
+
+
+_PRIMEIRA_SIM = {"sim", "s", "isso", "certo", "correto", "ok", "okay", "pode", "confirmo", "exato", "perfeito", "beleza",
+                 "positivo", "claro", "ta", "esta", "com", "fechado", "combinado"}
+
+
+def eh_sim(texto: str) -> bool:
+    """'sim', 'isso mesmo', 'sim, pode', 'pode sim', 'claro'... (curto, sem 'nao')."""
+    t = _norm(texto)
+    if _SIM.match(t):
+        return True
+    w = t.split()
+    return bool(w) and len(w) <= 5 and w[0] in _PRIMEIRA_SIM and "nao" not in w and (
+        w[0] not in ("ta", "esta", "com") or (len(w) > 1 and w[1] in ("certo", "certeza", "bom", "otimo")))
+
+
+def eh_dono(c: dict, tel: str) -> bool:
+    if not tel:
+        return False
+    donos = {CL.tel_br(x) for x in (c.get("recepcao_tel", ""), c.get("responsavel_tel", "")) if CL.so_digitos(x)}
+    return CL.tel_br(tel) in donos
+
+
+def _chave(slug: str) -> str:
+    return CL.K(slug, "ativacao")
+
+
+def estado(slug: str) -> dict:
+    return CL.R.hgetall(_chave(slug))
+
+
+def em_ativacao(slug: str) -> bool:
+    e = estado(slug)
+    return bool(e.get("etapa")) and not e.get("fim")
+
+
+def perguntas(c: dict) -> list:
+    linhas = [x.strip(" -•\t") for x in (NI.nicho_da_clinica(c).get("perguntas_ativacao") or "").splitlines() if x.strip()]
+    return [linhas[i] if i < len(linhas) else TEMAS[i][2] for i in range(len(TEMAS))]
+
+
+def _conhecido(c: dict, campo: str) -> str:
+    """O que a gente já sabe do negócio (ficha, captação ou conversa de vendas)."""
+    v = (CL.obter_conf(c["slug"]).get(campo) or "").strip()
+    if v:
+        return v
+    try:
+        lead = CL.dados_do_lead(CL.tel_br(c.get("lead_tel") or c.get("recepcao_tel", "")))
+    except Exception:
+        lead = {}
+    return (lead.get({"funcionamento": "horario"}.get(campo, campo)) or "").strip()
+
+
+def texto_pergunta(c: dict, etapa: int) -> tuple[str, str]:
+    campo, _, _, sugere = TEMAS[etapa - 1]
+    p = perguntas(c)[etapa - 1]
+    sug = _conhecido(c, campo) if sugere else ""
+    txt = f"{etapa}/7. {p}"
+    if sug:
+        txt = f"{etapa}/7. Do que a gente conhece do seu negócio: {sug}. Está certo? Se não, me manda o certo."
+    return txt, sug
+
+
+async def iniciar(c: dict) -> bool:
+    if not CL.so_digitos(c.get("recepcao_tel", "")):
+        return False
+    slug = c["slug"]
+    CL.R.delete(_chave(slug))
+    txt, sug = texto_pergunta(c, 1)
+    CL.R.hset(_chave(slug), mapping={"etapa": 1, "inicio": CL.agora().isoformat(timespec="seconds"), "sugestao": sug})
+    await CL.enviar(c, CL.tel_br(c["recepcao_tel"]),
+                    "Oi! Para eu começar a atender os seus pacientes, preciso confirmar 7 coisas com você. "
+                    "Leva uns 10 minutos, e o resto eu aprendo no dia a dia.")
+    await CL.enviar(c, CL.tel_br(c["recepcao_tel"]), txt)
+    return True
+
+
+def _guardar(c: dict, campo: str, valor: str):
+    slug = c["slug"]
+    conf = CL.obter_conf(slug)
+    conf[campo] = valor.strip()[:2000]
+    if campo == "condicao" and not conf.get("convenios") and not re.match(r"^(nao|não)\b", valor.strip().lower()):
+        conf["convenios"] = valor.strip()[:2000]
+    conf["atualizado_em"] = CL.agora().isoformat(timespec="seconds")
+    conf["atualizado_por"] = "WhatsApp do dono"
+    CL.salvar_conf(slug, conf)
+    if campo == "responsavel":
+        tel = CL.so_digitos(valor)
+        if len(tel) >= 10:
+            c = CL.obter_clinica(slug)
+            c["responsavel_tel"] = tel
+            CL.salvar_clinica(c)
+
+
+async def responder_ativacao(c: dict, texto: str):
+    slug = c["slug"]
+    e = estado(slug)
+    etapa = int(e.get("etapa") or 0)
+    if not 1 <= etapa <= len(TEMAS):
+        return
+    campo = TEMAS[etapa - 1][0]
+    sug = e.get("sugestao") or ""
+    _guardar(c, campo, sug if (sug and eh_sim(texto)) else texto)
+    dono = CL.tel_br(c["recepcao_tel"])
+    if etapa == len(TEMAS):
+        CL.R.hset(_chave(slug), mapping={"fim": CL.agora().isoformat(timespec="seconds"), "etapa": etapa})
+        await CL.enviar(c, dono, "Pronto, anotei tudo. A partir de agora a gente assume o WhatsApp da clínica. "
+                                 "Se algo mudar, é só me mandar aqui, por exemplo: \"a consulta agora é R$ 180\".")
+        return
+    txt, sug = texto_pergunta(c, etapa + 1)
+    CL.R.hset(_chave(slug), mapping={"etapa": etapa + 1, "sugestao": sug})
+    await CL.enviar(c, dono, txt)
+
+
+def _pedido_ficha(texto: str, conf: dict) -> str:
+    campos = "\n".join(f"- {k}: {v} (hoje: {conf.get(k) or 'vazio'})" for k, v in CAMPOS_FICHA.items())
+    return ("O dono de um negócio mandou esta mensagem para o atendimento digital dele:\n"
+            f"\"{texto[:600]}\"\n\nCampos da ficha do negócio:\n{campos}\n\n"
+            "Se a mensagem pede para mudar um desses campos, responda só com JSON "
+            "{\"campo\": \"<nome>\", \"valor\": \"<valor novo completo do campo>\"}. "
+            "Para emoji, valor \"sim\" ou \"nao\". Se não pede mudança de ficha, responda {\"campo\": null}.")
+
+
+async def atualizar_ficha(c: dict, texto: str) -> str | None:
+    """Mensagem do dono fora da ativação. Devolve o texto de confirmação ou None se não era mudança de ficha."""
+    slug = c["slug"]
+    conf = CL.obter_conf(slug)
+    try:
+        import asyncio
+        v = await asyncio.to_thread(CL._ia_aux, _pedido_ficha(texto, conf),
+                                    CL.K(slug, "tokens", CL.agora().strftime("%Y-%m")), 200)
+    except Exception as e:
+        print(f"CLINICA {slug} ficha por mensagem: {e}")
+        return None
+    campo, valor = (v or {}).get("campo"), str((v or {}).get("valor") or "").strip()
+    if campo not in CAMPOS_FICHA or not valor:
+        return None
+    if campo == "emoji":
+        valor = "1" if _norm(valor).startswith("s") else ""
+        _guardar(c, "emoji", valor)
+        return "Combinado: " + ("posso usar emoji nas mensagens." if valor else "sem emoji nas mensagens.")
+    _guardar(c, campo, valor)
+    return f"Anotado. {CAMPOS_FICHA[campo]}: {valor}"
+
+
+async def mensagem_do_dono(c: dict, texto: str) -> bool:
+    """Trata a mensagem do dono. True se tratou (não vira conversa de paciente)."""
+    if em_ativacao(c["slug"]):
+        await responder_ativacao(c, texto)
+        return True
+    import biblioteca as BIB
+    if await BIB.responder_aprovacao(c, texto) or await BIB.responder_duvida(c, texto):
+        return True
+    ok = await atualizar_ficha(c, texto)
+    if ok:
+        await CL.enviar(c, CL.tel_br(c["recepcao_tel"]), ok)
+        return True
+    return False

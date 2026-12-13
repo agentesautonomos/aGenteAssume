@@ -1,0 +1,113 @@
+"""
+Prompt em 3 partes e cadastro de nichos (handoff do Francisco, 11/12/2026).
+
+    Parte 1  Tom e diretriz geral      um texto global, igual para todos os nichos
+    Parte 2  Fluxo de prospecção       por nicho (vale para o número de vendas)
+    Parte 3  Manual do atendimento     por nicho (atendimento das clínicas e demonstração)
+
+Atendimento de um cliente  = Parte 1 + Parte 3 do nicho dele + ficha do negócio (clinicas.montar_prompt).
+Prospecção de um lead      = Parte 1 + Parte 2 + Parte 3 do nicho do lead (main.chamar_claude).
+
+Enquanto uma parte estiver vazia, o produto usa o texto que já existia (as regras escritas em
+clinicas.montar_prompt e o prompt principal de /admin/prompt). Assim nada muda até a equipe subir os textos.
+
+Redis:
+    cl:prompt:parte1     texto da Parte 1
+    cl:nicho:{id}        json do nicho (campos em CAMPOS)
+    cl:nichos            set com os ids
+A Parte 2 de cada nicho também é gravada como arquivo de nicho (config:arquivo:nicho_{id}), que é o que a
+prospecção já usa para classificar o lead e carregar o script. Sem duplicar lógica.
+"""
+import os
+import re
+import json
+import unicodedata
+
+import redis
+
+R = redis.from_url(os.environ.get("REDIS_URL", "redis://localhost:6379"), decode_responses=True)
+
+NICHO_PADRAO = "dentistas"
+CHAVE_PARTE1 = "cl:prompt:parte1"
+ARQUIVO_PREFIX = "config:arquivo:"      # o mesmo de main.py
+
+# campo: (rótulo no admin, exemplo de dentistas)
+CAMPOS = {
+    "nome": ("Nome do nicho, no plural", "dentistas"),
+    "cliente": ("Como chamam quem compra", "paciente"),
+    "ficticio": ("Negócio fictício da demonstração", "Clínica AGA"),
+    "frase_resultado": ("Frase do resultado da semana ({n} vira o número)", "E {n} pacientes novos já estão na sua agenda."),
+    "frase_proximo": ("Próximo passo do nicho", "consulta marcada"),
+    "frase_fechamento": ("Frase de fechamento", "A gente assume. Você só ganha."),
+}
+TEXTOS = ("parte2", "parte3", "perguntas_ativacao", "biblioteca")
+
+PADRAO_DENTISTAS = {"id": NICHO_PADRAO, "nome": "dentistas", "cliente": "paciente", "ficticio": "Clínica AGA",
+                    "frase_resultado": "E {n} pacientes novos já estão na sua agenda.",
+                    "frase_proximo": "consulta marcada", "frase_fechamento": "A gente assume. Você só ganha."}
+
+
+def nicho_id(txt: str) -> str:
+    t = unicodedata.normalize("NFKD", txt or "").encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "_", t).strip("_")[:40]
+
+
+def obter_parte1() -> str:
+    return R.get(CHAVE_PARTE1) or ""
+
+
+def salvar_parte1(texto: str):
+    R.set(CHAVE_PARTE1, (texto or "").strip())
+
+
+def obter_nicho(nid: str) -> dict | None:
+    v = R.get(f"cl:nicho:{nid}")
+    if v:
+        n = json.loads(v)
+    elif nid == NICHO_PADRAO:
+        n = dict(PADRAO_DENTISTAS)
+    else:
+        return None
+    if not (n.get("parte2") or "").strip():
+        n["parte2"] = R.get(f"{ARQUIVO_PREFIX}nicho_{nid}") or ""   # script de prospeccao que ja existia
+    return n
+
+
+def salvar_nicho(n: dict):
+    nid = n["id"]
+    R.set(f"cl:nicho:{nid}", json.dumps(n, ensure_ascii=False))
+    R.sadd("cl:nichos", nid)
+    if (n.get("parte2") or "").strip():       # vazio nao apaga o arquivo (isso se faz em /admin/arquivos)
+        R.set(f"{ARQUIVO_PREFIX}nicho_{nid}", n["parte2"])
+
+
+def apagar_nicho(nid: str):
+    R.delete(f"cl:nicho:{nid}", f"{ARQUIVO_PREFIX}nicho_{nid}")
+    R.srem("cl:nichos", nid)
+
+
+def listar_nichos() -> list:
+    ids = set(R.smembers("cl:nichos")) | {NICHO_PADRAO}
+    return [n for n in (obter_nicho(i) for i in sorted(ids)) if n]
+
+
+def nicho_da_clinica(c: dict) -> dict:
+    return obter_nicho(c.get("nicho") or NICHO_PADRAO) or dict(PADRAO_DENTISTAS)
+
+
+def nicho_do_arquivo(nome_arquivo: str | None) -> dict | None:
+    """Nicho cadastrado cuja Parte 2 é o arquivo nicho_{id} (o nicho do lead na prospecção)."""
+    if not nome_arquivo or not nome_arquivo.startswith("nicho_"):
+        return None
+    n = obter_nicho(nome_arquivo[len("nicho_"):])
+    return n if n and R.sismember("cl:nichos", n["id"]) else None
+
+
+_MARCADORES = ("negócio", "negocio", "NEGÓCIO", "NEGOCIO", "Negócio", "Negocio")
+
+
+def preencher(texto: str, negocio: str) -> str:
+    """Troca {negócio} pelo nome do negócio (o resto do texto vai como está)."""
+    for m in _MARCADORES:
+        texto = texto.replace("{" + m + "}", negocio)
+    return texto

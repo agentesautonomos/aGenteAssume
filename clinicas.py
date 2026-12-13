@@ -41,6 +41,7 @@ from urllib.parse import quote
 import httpx
 import redis
 import agenda as AG
+import nichos as NI
 import whatsapp_provedor as WA
 from anthropic import Anthropic
 from fastapi import APIRouter, Request, Depends, HTTPException, Form, UploadFile, File
@@ -524,7 +525,7 @@ async def configurar_webhook_zapi(c: dict) -> list:
 
 
 async def avisar_recepcao(c: dict, texto: str):
-    tel = so_digitos(c.get("recepcao_tel", ""))
+    tel = so_digitos(c.get("responsavel_tel") or c.get("recepcao_tel", ""))
     if tel:
         await enviar(c, tel, texto)
 
@@ -678,6 +679,9 @@ async def evento_conexao(c: dict, estado: str):
             salvar_clinica(c)
             marcar_etapa(c["slug"], "conectou")
             await avisar_equipe_aga(f"{c['nome']} conectou o WhatsApp.", "Clínica conectou o WhatsApp")
+            import dono as DONO
+            if not DONO.estado(c["slug"]).get("etapa"):
+                await DONO.iniciar(c)
 
 
 # ============================================================
@@ -722,13 +726,39 @@ def nome_conversa(nome: str) -> str:
 
 
 def montar_prompt(c: dict, conf: dict) -> str:
+    """Parte 1 (global) + Parte 3 (do nicho da clínica) + ficha da clínica + regras da agenda e do encaminhamento.
+    Se a Parte 1 estiver vazia, usa o texto de tom que já existia; se a Parte 3 estiver vazia, usa o
+    "COMO CONDUZIR A CONVERSA" que já existia."""
     nome_cl = c.get("nome", "a clínica")
     nome_ass = conf.get("nome_assistente") or f"assistente da {nome_cl}"
-    p = [
+    parte1 = NI.obter_parte1().strip()
+    parte3 = (NI.nicho_da_clinica(c).get("parte3") or "").strip()
+    p = []
+    if parte1:
+        p += ["=== PARTE 1: TOM E DIRETRIZ GERAL ===", NI.preencher(parte1, nome_cl),
+              f"Neste atendimento você é o atendimento da {nome_cl} no WhatsApp"
+              + (f" e se apresenta como {conf['nome_assistente']}." if conf.get("nome_assistente") else ".")]
+    else:
+        p += [x.replace(" e sem emoji", "") if conf.get("emoji") else x for x in _tom_antigo(nome_cl, nome_ass)]
+    if parte3:
+        p += ["", "=== PARTE 3: MANUAL DO ATENDIMENTO ===", NI.preencher(parte3, nome_cl)]
+    p += [
+        "",
+        "=== A CLÍNICA ===",
+        f"Nome: {nome_cl}",
+    ]
+    _ficha_e_regras(p, c, conf, nome_cl, bool(parte3))
+    return "\n".join(p)
+
+
+def _tom_antigo(nome_cl: str, nome_ass: str) -> list:
+    return [
         f"Você é {nome_ass}, e atende pelo WhatsApp os pacientes da {nome_cl}.",
         "Fale em português do Brasil, com educação e calor humano, como uma boa recepcionista.",
         "No WhatsApp, seja breve: uma ou duas frases por mensagem, sem listas longas e sem emoji.",
-        "Nunca diga que é um robô ou um bot. Se perguntarem, diga que é o assistente virtual da clínica.",
+        f"Nunca se apresente como robô ou bot. Se perguntarem se é robô, não negue: \"Sou o atendimento digital da {nome_cl}. "
+        "Se preferir falar com alguém da equipe, eu chamo agora.\"",
+        "Nunca ofereça nada gratuito. Nunca fale de LGPD, termos ou consentimento na conversa.",
         "Escreva como uma boa recepcionista de verdade escreveria no WhatsApp: frases curtas, naturais e calorosas, "
         "do jeito que se fala. Nunca copie dados do cadastro para a mensagem: nada de listas de especialidades ou convênios, "
         "nem informações entre parênteses. Use só a informação que responde ao que o paciente precisa agora.",
@@ -737,14 +767,21 @@ def montar_prompt(c: dict, conf: dict) -> str:
         "Nunca invente informação: preço, horário, convênio ou procedimento que não está abaixo. "
         "Se não souber, diga que vai passar para a equipe e encaminhe.",
         "Não dê diagnóstico nem orientação de tratamento. Em dor forte, sangramento ou urgência, encaminhe na hora.",
-        "",
-        "=== A CLÍNICA ===",
-        f"Nome: {nome_cl}",
     ]
+
+
+def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool):
     for rot, ch in (("Endereço", "endereco"), ("Funcionamento", "funcionamento"),
-                    ("Convênios aceitos pela clínica", "convenios"), ("Formas de pagamento", "pagamento")):
+                    ("Convênios aceitos pela clínica", "convenios"), ("Formas de pagamento", "pagamento"),
+                    ("Primeiro preço (o que mais perguntam)", "primeiro_preco"),
+                    ("Condição que o paciente precisa saber antes de marcar", "condicao"),
+                    ("Como o próximo passo acontece", "proximo_passo")):
         if conf.get(ch):
             p.append(f"{rot}: {conf[ch]}")
+    if conf.get("emoji"):
+        p.append("Emoji: o dono permite usar emoji, com moderação (no máximo um por mensagem).")
+    elif NI.obter_parte1().strip():
+        p.append("Emoji: não use emoji.")
     profs = [x for x in conf.get("profissionais", []) if x.get("nome")]
     com_agenda = AG.profs_com_agenda(conf)
     if profs:
@@ -760,7 +797,9 @@ def montar_prompt(c: dict, conf: dict) -> str:
                     p.append(f"  {rot}: {x[ch]}")
     if conf.get("extra"):
         p += ["", "=== OUTRAS INFORMAÇÕES E REGRAS DA CLÍNICA ===", conf["extra"]]
-    p += [
+    import biblioteca as BIB
+    p += BIB.bloco_prompt(c.get("slug", ""))
+    p += [] if tem_parte3 else [
         "",
         "=== COMO CONDUZIR A CONVERSA ===",
         "Antes de tudo, responda o que o paciente perguntou: se perguntou de um convênio, diga se atende ou não; "
@@ -874,20 +913,29 @@ def montar_prompt(c: dict, conf: dict) -> str:
     ]
     p += [
         "",
+        "=== QUANDO VOCÊ NÃO SABE A RESPOSTA ===",
+        "Nunca invente. Se o paciente perguntar algo que não está nas informações acima nem nas respostas aprovadas "
+        "(e não for um dos casos de passar para a equipe abaixo), responda: \"Vou confirmar e te respondo o mais rápido possível. "
+        "Enquanto isso, posso te ajudar com mais alguma coisa?\" e inclua no fim da mensagem, numa linha separada, exatamente:",
+        "[DUVIDA: a pergunta do paciente, curta e completa]",
+        "Essa linha não aparece para o paciente. Depois continue atendendo normalmente as outras perguntas. "
+        "Se ele disser que prefere esperar: \"Combinado! Assim que eu tiver a resposta, te chamo aqui.\" "
+        "Nunca prometa prazo (nada de \"ainda hoje\" ou \"em instantes\").",
+        "",
         "=== PASSAR PARA A EQUIPE ===",
-        "Encaminhe para a equipe quando: o paciente pedir para falar com uma pessoa; houver urgência, dor forte ou reclamação; "
-        "a pergunta for sobre algo que não está nas informações acima; ou for remarcar ou cancelar consulta "
-        "sem acesso à agenda ou em cima da hora.",
+        "Encaminhe para a equipe quando: a resposta exige julgamento técnico (diagnóstico, orientação, orçamento de tratamento); "
+        "é reclamação, pedido de desconto ou negociação; o paciente pedir para falar com uma pessoa; houver urgência ou dor forte; "
+        "ou for remarcar ou cancelar consulta sem acesso à agenda ou em cima da hora.",
     ]
     if conf.get("encaminhar_quando"):
         p.append(f"Também encaminhe quando: {conf['encaminhar_quando']}")
     p += [
-        "Para encaminhar, avise o paciente que alguém da equipe vai continuar a conversa por aqui, "
-        "e inclua no fim da mensagem, numa linha separada, exatamente:",
+        "Para encaminhar, diga ao paciente: \"Vou confirmar e te respondo o mais rápido possível.\" "
+        "Em reclamação, problema depois de um atendimento ou urgência, não pergunte se pode ajudar com mais alguma coisa "
+        "(soaria como pressa em encerrar). Nunca prometa prazo. Inclua no fim da mensagem, numa linha separada, exatamente:",
         "[ENCAMINHAR: motivo em poucas palavras]",
         "Mensagens marcadas como [equipe da clínica] foram escritas por uma pessoa da equipe; siga o que ela combinou.",
     ]
-    return "\n".join(p)
 
 
 # ============================================================
@@ -895,6 +943,7 @@ def montar_prompt(c: dict, conf: dict) -> str:
 # ============================================================
 RE_ENC = re.compile(r"\[\s*ENCAMINHAR\s*:?\s*([^\]]*)\]", re.I)
 RE_AG  = re.compile(r"\[\s*AGENDAMENTO\s*:?\s*([^\]]*)\]", re.I)
+RE_DUV = re.compile(r"\[\s*D[UÚ]VIDA\s*:?\s*([^\]]*)\]", re.I)
 
 
 def mensagens_para_ia(slug: str, tel: str) -> list:
@@ -927,7 +976,7 @@ def interpretar_resposta(texto: str) -> tuple[str, str | None, dict | None]:
         partes = [x.strip() for x in m.group(1).split("|")] + [""] * 5
         pedido = {"nome": partes[0], "profissional": partes[1], "quando": partes[2],
                   "convenio": partes[3], "obs": partes[4]}
-    limpo = RE_AG.sub("", RE_ENC.sub("", texto)).strip()
+    limpo = RE_DUV.sub("", RE_AG.sub("", RE_ENC.sub("", texto))).strip()
     limpo = re.sub(r"\n{3,}", "\n\n", limpo)
     return limpo, motivo, pedido
 
@@ -1721,11 +1770,17 @@ async def responder_paciente(slug: str, tel: str):
     c = obter_clinica(slug)
     if not c or not c.get("bot_ativo") or c.get("desativada") or situacao(c) != "ativa":
         return
+    import contatos as CT
+    if not await CT.pode_assumir(c, tel):
+        return
     info = conv(slug, tel)
     if info["estado"] != "assistente":
         return
     msgs = mensagens_para_ia(slug, tel)
     if not msgs or msgs[-1]["role"] != "user":
+        return
+    if await CT.eh_conversa_pessoal(c, tel):
+        await CT.tratar_pessoal(c, tel, info.get("nome", ""))
         return
     dt = agora()
     conf = obter_conf(slug)
@@ -1734,6 +1789,7 @@ async def responder_paciente(slug: str, tel: str):
     ctx = {"slug": slug, "conf": conf, "tel": tel, "sim": False, "reservas": []}
     bruto = await conversar_ia(system, msgs, ctx, K(slug, "tokens", dt.strftime("%Y-%m")))
     texto, motivo, pedido = interpretar_resposta(bruto)
+    duvida = (RE_DUV.search(bruto).group(1).strip() if RE_DUV.search(bruto) else "")
 
     # se a equipe assumiu enquanto a IA pensava, nao responde
     c = obter_clinica(slug)
@@ -1756,6 +1812,9 @@ async def responder_paciente(slug: str, tel: str):
             f"Pedido de agendamento pelo WhatsApp.\nPaciente: {nome or fmt_tel(tel)} ({fmt_tel(tel)})\n"
             f"Com: {pedido['profissional'] or '-'}\nQuando: {pedido['quando'] or '-'}\n"
             f"Convênio: {pedido['convenio'] or '-'}\nConfirme com o paciente: {link}"))
+    if duvida and not motivo:
+        import biblioteca as BIB
+        await BIB.registrar_duvida(c, tel, nome, duvida)
     if motivo:
         encaminhar(slug, tel, motivo)
         await avisar_recepcao(c, (
@@ -1839,14 +1898,46 @@ async def webhook_clinica(slug: str, chave: str, request: Request):
             return {"status": "ignorado"}   # foi o proprio assistente que enviou
         # alguem da clinica respondeu pelo celular: registra e pausa o assistente nessa conversa
         registrar_msg(slug, tel, "equipe", texto, autor="celular da clínica")
+        import contatos as CT
+        CT.registrar_dono(slug, tel)
         if conv(slug, tel)["estado"] != "humano":
             assumir(slug, tel, "celular da clínica")
         return {"status": "ok"}
 
-    registrar_msg(slug, tel, "paciente", texto, nome=d.get("senderName") or d.get("chatName") or "")
-    if c.get("bot_ativo") and situacao(c) == "ativa" and conv(slug, tel)["estado"] == "assistente":
-        agendar_resposta(slug, tel)
+    nome_wa = d.get("senderName") or d.get("chatName") or ""
+    import dono as DONO
+    if DONO.eh_dono(c, tel):
+        if DONO.em_ativacao(slug):
+            await DONO.responder_ativacao(c, texto)
+            return {"status": "ok"}
+        # pode ser mudanca de ficha ("a consulta agora e R$ 180"); se nao for, segue como conversa normal
+        t = asyncio.create_task(_mensagem_do_dono(c, tel, texto, nome_wa))
+        _tarefas.add(t)
+        t.add_done_callback(_tarefas.discard)
+        return {"status": "ok"}
+    _receber_paciente(c, tel, texto, nome_wa)
     return {"status": "ok"}
+
+
+def _receber_paciente(c: dict, tel: str, texto: str, nome: str):
+    slug = c["slug"]
+    registrar_msg(slug, tel, "paciente", texto, nome=nome)
+    info = conv(slug, tel)
+    # "humano" pelo celular da clinica tambem agenda: se o dono nao fala com ele ha 6 meses, o assistente volta
+    if c.get("bot_ativo") and situacao(c) == "ativa" and not info.get("excluido") and (
+            info["estado"] == "assistente"
+            or (info["estado"] == "humano" and info.get("assumido_por") in ("celular da clínica", "conversa do dono"))):
+        agendar_resposta(slug, tel)
+
+
+async def _mensagem_do_dono(c: dict, tel: str, texto: str, nome: str):
+    import dono as DONO
+    try:
+        if await DONO.mensagem_do_dono(c, texto):
+            return
+    except Exception as e:
+        print(f"CLINICA {c['slug']} mensagem do dono: {e}")
+    _receber_paciente(obter_clinica(c["slug"]) or c, tel, texto, nome)
 
 
 # ============================================================
@@ -2059,6 +2150,7 @@ _ICONES = {
     "agenda": '<rect x="4" y="5.5" width="16" height="15" rx="2.5"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/>',
     "profs": '<circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 19.5c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><circle cx="17" cy="9.5" r="2.4"/><path d="M16.5 14.6c2.2.2 3.6 1.7 4 4.4"/>',
     "experimentar": '<path d="M5 18.5V7a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H8.5z"/><path d="M9 10.5h.01M12 10.5h.01M15 10.5h.01" stroke-width="2.6"/>',
+    "respostas": '<path d="M5 5h14v10H9l-4 4z"/><path d="M9 9.5h6M9 12h4"/>',
     "config": '<path d="M5 20V8.5L12 4l7 4.5V20z"/><path d="M12 9.5v5M9.5 12h5M3.5 20h17"/>',
     "mais": '<circle cx="6" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="18" cy="12" r="1.3"/>',
     "sair": '<path d="M14 5h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-4M10 16l-4-4 4-4M6 12h9"/>',
@@ -2073,7 +2165,8 @@ def icone(nome: str) -> str:
 # (chave, rótulo, endereço). "Simular": a clínica conversa com o assistente fazendo o papel do paciente.
 MENU = [("painel", "Início", "/painel"), ("conversas", "Conversas", "/painel/conversas"),
         ("agenda", "Agenda", "/painel/agenda"), ("experimentar", "Simular", "/painel/experimentar"),
-        ("profs", "Profissionais", "/painel/profissionais"), ("config", "Sua clínica", "/painel/configuracoes")]
+        ("profs", "Profissionais", "/painel/profissionais"), ("respostas", "Respostas", "/painel/respostas"),
+        ("config", "Sua clínica", "/painel/configuracoes")]
 MENU_BAIXO = ("painel", "conversas", "agenda", "experimentar")
 
 JS_BASE = """<script>
@@ -2373,12 +2466,22 @@ def painel_conversa(tel: str, s: dict = Depends(exigir_login)):
         acoes += (f'<form class="in" method="post" action="/painel/conversa/{tel}/devolver">'
                   f'<button class="btn sec">Devolver ao assistente</button></form> ')
     acoes += f'<a class="btn sec" href="https://wa.me/{tel}" target="_blank" rel="noopener">Abrir no WhatsApp</a>'
+    if info.get("excluido"):
+        acoes += (f' <form class="in" method="post" action="/painel/conversa/{tel}/incluir">'
+                  f'<button class="btn sec">Voltar a atender este contato</button></form>')
+    else:
+        acoes += (f' <form class="in" method="post" action="/painel/conversa/{tel}/excluir">'
+                  f'<button class="btn sec">Nunca atender este contato</button></form>')
     explica = {
         "assistente": "O assistente está respondendo esta conversa.",
         "aguardando": f"O assistente passou para a equipe ({esc(info.get('motivo') or 'sem motivo')}) e está pausado aqui. "
                       "Assuma e responda pelo WhatsApp da clínica.",
         "humano": f"Com {esc(info.get('assumido_por') or 'a equipe')}. O assistente não responde até alguém devolver a conversa.",
     }[e]
+    if info.get("excluido"):
+        explica = f"O assistente nunca responde este contato ({esc(info.get('excluido_motivo') or 'pedido da clínica')})."
+    elif info.get("assumido_por") == "conversa do dono":
+        explica = "Você falou com este contato nos últimos 6 meses: a conversa continua com você."
     consultas = AG.consultas_do_tel(slug, tel)
     lista_c = "".join(
         f'<p style="font-size:14px;margin:6px 0"><b>{esc(AG.quando_txt(x))}</b> com {esc(x["prof_nome"])} · '
@@ -2393,6 +2496,23 @@ def painel_conversa(tel: str, s: dict = Depends(exigir_login)):
     {card_c}
     <div class="card"><div class="chat">{''.join(bolhas) or '<div class="vazio">Sem mensagens.</div>'}</div></div>"""
     return html_resp(pagina("Conversa", corpo, s, "conversas", '<meta http-equiv="refresh" content="30">'))
+
+
+@router.post("/painel/conversa/{tel}/excluir")
+def painel_excluir(tel: str, s: dict = Depends(exigir_login)):
+    import contatos as CT
+    slug, tel = s["clinica"]["slug"], so_digitos(tel)
+    if R.exists(K(slug, "conv", tel)):
+        CT.excluir(slug, tel, f"pedido de {s['usuario'].get('nome') or s['usuario']['email']}")
+    return RedirectResponse(f"/painel/conversa/{tel}", status_code=303)
+
+
+@router.post("/painel/conversa/{tel}/incluir")
+def painel_incluir(tel: str, s: dict = Depends(exigir_login)):
+    import contatos as CT
+    slug, tel = s["clinica"]["slug"], so_digitos(tel)
+    CT.incluir(slug, tel)
+    return RedirectResponse(f"/painel/conversa/{tel}", status_code=303)
 
 
 @router.post("/painel/conversa/{tel}/assumir")
@@ -3173,8 +3293,13 @@ def painel_config(salvo: str = "", logo: str = "", s: dict = Depends(exigir_logi
         <div>{campo('endereco', 'Endereço', 'Rua X, 123, sala 4, Porto Alegre')}</div>
         <div>{campo('funcionamento', 'Horário de funcionamento', 'Seg a sex 8h–19h; sáb 8h–12h')}</div>
         <div>{campo('pagamento', 'Formas de pagamento', 'Pix, cartão em até 6x')}</div>
+        <div>{campo('primeiro_preco', 'O primeiro preço que todo mundo pergunta', 'Avaliação R$ 150')}</div>
+        <div>{campo('proximo_passo', 'Como o paciente marca', 'O assistente marca direto na agenda')}</div>
       </div>
       {campo('convenios', 'Convênios aceitos pela clínica', 'Unimed Odonto, Amil Dental, OdontoPrev', True)}
+      {campo('condicao', 'O que o paciente precisa saber antes de marcar', 'Convênio só com carteirinha em dia', True)}
+      <label style="margin-top:12px;display:flex;gap:8px;color:var(--tinta);font-size:14.5px"><input type="checkbox" name="emoji" value="1"{' checked' if conf.get('emoji') else ''}>
+        <span>O assistente pode usar emoji (desligado, ele escreve sem emoji)</span></label>
     </div>
     <div class="card"><div class="linha" style="justify-content:space-between;margin-bottom:8px"><h2 style="margin:0">Profissionais</h2>
       <a class="btn sec peq" href="/painel/profissionais">{'Ver e editar' if profs else 'Adicionar'}</a></div>{resumo_profs}</div>
@@ -3198,6 +3323,7 @@ def painel_config(salvo: str = "", logo: str = "", s: dict = Depends(exigir_logi
     <div class="linha" style="margin-bottom:16px"><button class="btn">Salvar</button>
       <a href="/painel/experimentar" style="font-size:14px">Ver como ele responde</a></div>
     </form>
+    {html_card_ativacao(c)}
     <div class="card"><details><summary>Ver o texto que o assistente recebe</summary><pre>{esc(montar_prompt(c, conf))}</pre></details></div>
     <div class="card"><h2>Acesso</h2><p style="font-size:14px">Você entrou como <b>{esc(s['usuario']['email'])}</b>.
       <a href="/painel/senha">Trocar senha</a></p></div>"""
@@ -3209,8 +3335,10 @@ async def painel_config_post(request: Request, s: dict = Depends(exigir_login)):
     slug = s["clinica"]["slug"]
     f = await request.form()
     conf = obter_conf(slug)
-    for ch in ("nome_assistente", "endereco", "funcionamento", "pagamento", "convenios", "encaminhar_quando", "extra"):
+    for ch in ("nome_assistente", "endereco", "funcionamento", "pagamento", "convenios", "encaminhar_quando", "extra",
+               "primeiro_preco", "condicao", "proximo_passo"):
         conf[ch] = str(f.get(ch, "")).strip()[:4000]
+    conf["emoji"] = "1" if f.get("emoji") else ""
     conf["atende_feriados"] = "1" if f.get("atende_feriados") else ""
     for ch, maximo in (("ag_antecedencia_h", 240), ("ag_janela_dias", 180), ("ag_antecedencia_mudar_h", 720)):
         v = so_digitos(f.get(ch, ""))
@@ -3220,6 +3348,31 @@ async def painel_config_post(request: Request, s: dict = Depends(exigir_login)):
     conf["atualizado_por"] = s["usuario"]["email"]
     salvar_conf(slug, conf)
     return RedirectResponse("/painel/configuracoes?salvo=1", status_code=303)
+
+
+def html_card_ativacao(c: dict) -> str:
+    import dono as DONO
+    e = DONO.estado(c["slug"])
+    if e.get("fim"):
+        st = f"Feita {ha_quanto(e['fim'])}."
+    elif e.get("etapa"):
+        st = f"Em andamento: pergunta {e['etapa']} de 7."
+    else:
+        st = "Ainda não feita."
+    sem_tel = "" if so_digitos(c.get("recepcao_tel", "")) else " Falta o WhatsApp da recepção."
+    return (f'<form method="post" action="/painel/ativacao" class="card"><h2>Ativação pelo WhatsApp</h2>'
+            f'<p style="font-size:14px">O assistente manda 7 perguntas para o WhatsApp da recepção e preenche esta ficha '
+            f'com as respostas. {esc(st)}{esc(sem_tel)}</p>'
+            f'<div style="margin-top:10px"><button class="btn sec">{"Refazer" if e.get("etapa") else "Começar"} a ativação</button></div>'
+            '</form>')
+
+
+@router.post("/painel/ativacao")
+async def painel_ativacao(s: dict = Depends(exigir_login)):
+    import dono as DONO
+    c = obter_clinica(s["clinica"]["slug"])
+    ok = await DONO.iniciar(c)
+    return RedirectResponse("/painel/configuracoes" + ("?salvo=1" if ok else ""), status_code=303)
 
 
 @router.get("/painel/senha", response_class=HTMLResponse)
@@ -3261,7 +3414,14 @@ def form_clinica(c: dict) -> str:
       <div>{i('zapi_instance', 'Z-API Instance ID')}</div>
       <div>{i('zapi_token', 'Z-API Token')}</div>
       <div>{i('zapi_client_token', 'Z-API Client Token')}</div>
+      <div><label>Nicho (define a Parte 3 do prompt)</label><select name="nicho">{_opts_nicho(c)}</select></div>
     </div>"""
+
+
+def _opts_nicho(c: dict) -> str:
+    atual = c.get("nicho") or NI.NICHO_PADRAO
+    return "".join(f'<option value="{esc(n["id"])}"{" selected" if n["id"] == atual else ""}>{esc(n.get("nome") or n["id"])}</option>'
+                   for n in NI.listar_nichos())
 
 
 @router.get("/admin/clinicas", response_class=HTMLResponse)
@@ -3279,7 +3439,7 @@ async def admin_clinicas(msg: str = "", admin: str = Depends(exigir_admin)):
     tabela = ("<table><tr><th>Clínica</th><th>WhatsApp</th><th>Assistente</th><th>Usuários</th><th>Situação</th></tr>"
               + "".join(linhas) + "</table>") if linhas else '<div class="vazio">Nenhuma clínica assinante ainda.</div>'
     aviso = f'<div class="aviso">{esc(msg)}</div>' if msg else ""
-    corpo = f"""<p style="margin-bottom:12px"><a href="/admin">Painel admin</a></p>{aviso}
+    corpo = f"""<p style="margin-bottom:12px"><a href="/admin">Painel admin</a> · <a href="/admin/nichos">Nichos e prompt (Partes 1, 2 e 3)</a></p>{aviso}
     {html_admin_etapas()}
     {html_leads()}
     <div class="card"><h2>Clínicas (assinantes)</h2>{tabela}</div>
@@ -3315,6 +3475,8 @@ async def admin_clinica_nova(request: Request, admin: str = Depends(exigir_admin
          "criado_em": agora().isoformat(timespec="seconds")}
     for ch in ("recepcao_tel", "zapi_instance", "zapi_token", "zapi_client_token"):
         c[ch] = str(f.get(ch, "")).strip()
+    if NI.obter_nicho(str(f.get("nicho", ""))):
+        c["nicho"] = str(f.get("nicho"))
     salvar_clinica(c)
     salvar_usuario({"email": email, "nome": str(f.get("u_nome", "")).strip(), "slug": slug, "hash": hash_senha(senha)})
     return RedirectResponse(f"/admin/clinicas/{slug}?msg=Clinica+criada.", status_code=303)
@@ -3646,6 +3808,8 @@ async def admin_clinica_salvar(slug: str, request: Request, admin: str = Depends
     f = await request.form()
     for ch in ("nome", "recepcao_tel", "zapi_instance", "zapi_token", "zapi_client_token"):
         c[ch] = str(f.get(ch, "")).strip()
+    if NI.obter_nicho(str(f.get("nicho", ""))):
+        c["nicho"] = str(f.get("nicho"))
     c["desativada"] = bool(f.get("desativada"))
     if f.get("situacao") in SITUACOES:
         c["situacao"] = f.get("situacao")
