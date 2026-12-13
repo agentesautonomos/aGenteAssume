@@ -860,9 +860,9 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
             "A agenda já escreve cada dia do jeito certo (ex.: \"amanhã, terça 24/11\", \"segunda 28/12\"): copie essa escrita "
             "e nunca calcule dia da semana ou \"amanhã\" por conta própria. Não diga \"esta semana\", \"semana que vem\" "
             "nem \"próxima semana\" ao oferecer horários: diga só o dia e a data.",
-            "Quando a agenda trouxer a linha SUGESTÃO PARA OFERECER, ofereça esses horários (são no máximo 3), "
+            "Quando a agenda trouxer a linha SUGESTÃO PARA OFERECER, ofereça esses horários (são no máximo 2), "
             "a não ser que o paciente tenha pedido uma hora específica.",
-            "Ofereça duas ou três opções de horário de cada vez, no total (não por dia nem por profissional), com dia da semana, data e hora (ex.: quarta 26/11 às 9h), "
+            "Ofereça duas opções de horário de cada vez, no total (não por dia nem por profissional), com dia da semana, data e hora (ex.: quarta 26/11 às 9h), "
             "de preferência no dia e período que o paciente pediu. Se não houver, ofereça o mais próximo. "
             "Nunca responda só que \"tem horários\" ou \"posso ver outro dia?\": cite sempre as opções concretas "
             "(ex.: \"Amanhã, terça 24/11, tenho 14h ou 15h com a Dra. Ana, ou 16h com o Dr. Fabio. Qual prefere?\"). "
@@ -883,6 +883,9 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
             "Quando o paciente escolher um dos horários, marque com marcar_consulta e só depois confirme para ele: "
             "dia, data, hora, profissional e endereço.",
             "Se a ferramenta disser que o horário não está mais livre, peça desculpas e ofereça outros.",
+        ] + ([f"Regra de encaixe da clínica: {conf['encaixe_regra']}. Se o caso do paciente cabe nessa regra e não há horário "
+              "livre hoje, ofereça um encaixe hoje, dentro do horário do profissional, e marque com marcar_consulta "
+              "e encaixe=true. Fora dessa regra, nunca encaixe."] if (conf.get("encaixe_regra") or "").strip() else []) + [
             "Para saber se o paciente já tem consulta marcada, use consultas_do_paciente.",
             "Remarcar: use consultas_do_paciente para achar a consulta (se houver mais de uma, pergunte qual), "
             "pergunte o dia e período que prefere, consulte ver_horarios_livres, ofereça as opções e, quando ele escolher, "
@@ -1045,7 +1048,9 @@ def ferramentas_agenda(conf: dict) -> list:
              "hora": {"type": "string", "description": "HH:MM, um dos horários livres"},
              "nome_paciente": {"type": "string"},
              "convenio": {"type": "string", "description": "Particular ou o nome do convênio"},
-             "observacao": {"type": "string", "description": "Opcional. Motivo ou observação, só se o paciente contou (não pergunte)."}},
+             "observacao": {"type": "string", "description": "Opcional. Motivo ou observação, só se o paciente contou (não pergunte)."},
+             "encaixe": {"type": "boolean", "description": "Só true para encaixe HOJE, fora da grade, quando o caso do paciente "
+                                                            "cabe na regra de encaixe da clínica. Padrão false."}},
              "required": ["profissional", "data", "hora", "nome_paciente"]}},
         {"name": "consultas_do_paciente",
          "description": "Lista as próximas consultas já marcadas para este paciente (deste número de WhatsApp), com o código de cada uma. "
@@ -1135,7 +1140,7 @@ def _escolher(hs: list, n: int, periodo: str = "") -> list:
     return _espalhar(hs, n)
 
 
-def sugestao_txt(por_prof: list, maximo: int = 3, periodo: str = "") -> str:
+def sugestao_txt(por_prof: list, maximo: int = 2, periodo: str = "") -> str:
     """por_prof: [(prof, {data: [horas]})]. Monta no maximo 'maximo' opcoes no total, ja escritas para o paciente."""
     com = [(p, d, hs) for p, res in por_prof for d, hs in list(res.items())[:1] if hs]
     if not com:
@@ -1147,7 +1152,7 @@ def sugestao_txt(por_prof: list, maximo: int = 3, periodo: str = "") -> str:
             escolha = [hora_falada(h) for h in _escolher(hs, n, periodo)]
             horas = escolha[0] if len(escolha) == 1 else ", ".join(escolha[:-1]) + " ou " + escolha[-1]
             partes.append(f"{dia_falado(d)} às {horas} com {nome_conversa(p['nome'])}")
-    return ("SUGESTÃO PARA OFERECER (no máximo 3 horários no total; escreva o dia exatamente assim): "
+    return (f"SUGESTÃO PARA OFERECER (no máximo {maximo} horários no total; escreva o dia exatamente assim): "
             + "; ".join(partes) + ".")
 
 
@@ -1264,9 +1269,19 @@ def executar_ferramenta(nome: str, ent: dict, ctx: dict) -> str:
             return "Data ou hora em formato inválido. Use AAAA-MM-DD e HH:MM."
         if not (ent.get("nome_paciente") or "").strip():
             return "Falta o nome do paciente. Pergunte antes de marcar."
+        encaixe = bool(ent.get("encaixe")) and bool((conf.get("encaixe_regra") or "").strip())
+        if encaixe and d != hoje:
+            return "Não marcado: encaixe só vale para hoje. Para outro dia, ofereça os horários livres."
+        if encaixe:
+            g = AG.grade(prof, d)
+            if not g:
+                return f"Não marcado: {prof['nome']} não atende hoje, então não dá para encaixar."
+            if not g[0] <= AG.minutos(hora) <= g[-1]:
+                return f"Não marcado: o encaixe precisa ser dentro do horário de {prof['nome']} hoje."
         ok, r = AG.reservar(slug, conf, prof, d, hora, {
             "paciente": ent.get("nome_paciente"), "tel": ctx["tel"], "convenio": ent.get("convenio"),
-            "obs": ent.get("observacao")}, sim=sim, por="assistente", origem="assistente")
+            "obs": ((ent.get("observacao") or "") + (" (encaixe)" if encaixe else "")).strip()},
+            sim=sim, encaixe=encaixe, por="assistente", origem="assistente")
         if not ok:
             if not AG.livres_no_dia(slug, conf, prof, d, sim):
                 r = f"{r} Motivo: {AG.motivo_sem_horario(slug, conf, prof, d, sim)}."
@@ -3310,6 +3325,7 @@ def painel_config(salvo: str = "", logo: str = "", s: dict = Depends(exigir_logi
         <div>{campo('ag_antecedencia_mudar_h', 'Remarcar ou cancelar pelo assistente até quantas horas antes', str(AG.ANTECEDENCIA_MUDAR_H_PADRAO))}</div>
       </div>
       <p style="font-size:13px;color:var(--txt2)">Mais perto da consulta que isso, o assistente passa o pedido de remarcar ou cancelar para a equipe.</p>
+      {campo('encaixe_regra', 'Quando o assistente pode encaixar no mesmo dia (vazio: nunca)', 'Paciente com dor pode ser encaixado no mesmo dia')}
       <label style="margin-top:14px;display:flex;gap:8px;align-items:flex-start;color:var(--tinta);font-size:14.5px"><input type="checkbox" name="atende_feriados" value="1"{' checked' if conf.get('atende_feriados') == '1' else ''} style="margin-top:4px">
         <span>A clínica atende em feriados nacionais (Natal, Ano-Novo, Sexta-feira Santa...)</span></label>
       <p style="font-size:13px;color:var(--txt2)">Desmarcado, o assistente não oferece horário nesses dias. Feriado da cidade ou do estado: use Bloquear horário na Agenda.</p>
@@ -3336,7 +3352,7 @@ async def painel_config_post(request: Request, s: dict = Depends(exigir_login)):
     f = await request.form()
     conf = obter_conf(slug)
     for ch in ("nome_assistente", "endereco", "funcionamento", "pagamento", "convenios", "encaminhar_quando", "extra",
-               "primeiro_preco", "condicao", "proximo_passo"):
+               "primeiro_preco", "condicao", "proximo_passo", "encaixe_regra"):
         conf[ch] = str(f.get(ch, "")).strip()[:4000]
     conf["emoji"] = "1" if f.get("emoji") else ""
     conf["atende_feriados"] = "1" if f.get("atende_feriados") else ""

@@ -234,18 +234,18 @@ def test_prompt_traz_nome_de_conversa_e_pede_para_nao_despejar_cadastro(conf):
 
 
 # ---------- datas escritas pelo sistema e revisao automatica da resposta ----------
-def test_horarios_vem_com_o_dia_ja_escrito_e_sugestao_de_3(ferramenta):
+def test_horarios_vem_com_o_dia_ja_escrito_e_sugestao_de_2(ferramenta):
     r = ferramenta("ver_horarios_livres", profissional="Dra. Ana Souza", data_inicial="2026-11-24", dias=1, periodo="tarde")
     assert "amanhã, terça 24/11 [2026-11-24]" in r
     sug = [l for l in r.split("\n") if l.startswith("SUGESTÃO PARA OFERECER")][0]
     assert "amanhã, terça 24/11 às 14h" in sug and "com Dra. Ana" in sug
-    assert len(CL._RE_HORA.findall(sug)) == 3
+    assert len(CL._RE_HORA.findall(sug)) == 2          # handoff: dois horários por vez
 
 
-def test_sugestao_sem_profissional_tem_3_no_total(ferramenta):
+def test_sugestao_sem_profissional_tem_2_no_total(ferramenta):
     r = ferramenta("ver_horarios_livres", data_inicial="2026-11-24", dias=1, periodo="tarde")
     sug = [l for l in r.split("\n") if l.startswith("SUGESTÃO PARA OFERECER")]
-    assert len(sug) == 1 and len(CL._RE_HORA.findall(sug[0])) == 3
+    assert len(sug) == 1 and len(CL._RE_HORA.findall(sug[0])) == 2
     assert "Dra. Ana" in sug[0] and "Dr. Fabio" in sug[0]
 
 
@@ -287,10 +287,10 @@ def test_revisao_pega_horarios_demais_perguntas_e_licenca():
 def test_cedo_sugere_os_primeiros_e_fim_do_dia_os_ultimos(ferramenta):
     r = ferramenta("ver_horarios_livres", profissional="Dra. Ana Souza", data_inicial="2026-11-24", dias=1, periodo="cedo")
     sug = [l for l in r.split("\n") if l.startswith("SUGESTÃO")][0]
-    assert "8h, 8h30 ou 9h" in sug
+    assert "8h ou 8h30" in sug
     r = ferramenta("ver_horarios_livres", profissional="Dra. Ana Souza", data_inicial="2026-11-24", dias=1, periodo="fim_do_dia")
     sug = [l for l in r.split("\n") if l.startswith("SUGESTÃO")][0]
-    assert "16h30, 17h ou 17h30" in sug
+    assert "17h ou 17h30" in sug
 
 
 def test_revisao_tira_dia_repetido():
@@ -356,3 +356,26 @@ def test_encaminhar_sem_pergunta_e_com_aviso_de_que_a_equipe_continua():
 def test_etapa_com_um_profissional_so_nao_pergunta_preferencia(conf):
     e = CL.proxima_etapa({"motivo": "dor de dente"}, conf)
     assert "se for só um, não pergunte preferência" in e
+
+
+# ---------- encaixe pelo assistente (handoff: regra de encaixe configurável por clínica) ----------
+def _encaixar(ferramenta, data="2026-11-23", hora="12:15"):
+    return ferramenta("marcar_consulta", profissional="Dra. Ana Souza", data=data, hora=hora,
+                      nome_paciente="Maria", convenio="particular", encaixe=True)
+
+
+def test_sem_regra_de_encaixe_o_assistente_nao_encaixa(ferramenta):
+    assert _encaixar(ferramenta).startswith("Não marcado")
+
+
+def test_com_regra_encaixa_hoje_fora_da_grade(ferramenta, conf):
+    conf["encaixe_regra"] = "Paciente com dor pode ser encaixado no mesmo dia"
+    r = _encaixar(ferramenta)
+    assert not r.startswith("Não marcado"), r
+    assert "Regra de encaixe da clínica: Paciente com dor" in CL.montar_prompt(CLINICA, conf)
+
+
+def test_encaixe_so_hoje_e_dentro_do_horario(ferramenta, conf):
+    conf["encaixe_regra"] = "Paciente com dor"
+    assert "só vale para hoje" in _encaixar(ferramenta, data="2026-11-24")
+    assert "dentro do horário" in _encaixar(ferramenta, hora="20:00")

@@ -33,7 +33,8 @@ TEMAS = [
     ("proximo_passo", "Como o próximo passo acontece",
      "Como o paciente marca: eu marco direto na agenda, ou anoto o pedido e vocês confirmam?", False),
 ]
-CAMPOS_FICHA = {t[0]: t[1] for t in TEMAS} | {"convenios": "Convênios aceitos", "emoji": "Usar emoji (sim ou não)"}
+CAMPOS_FICHA = {t[0]: t[1] for t in TEMAS} | {"convenios": "Convênios aceitos", "emoji": "Usar emoji (sim ou não)",
+                                             "encaixe_regra": "Quando pode encaixar paciente no mesmo dia"}
 
 _SIM = re.compile(r"^(sim|s|isso|isso mesmo|certo|correto|ok|okay|pode|pode ser|confirmo|confirmado|exato|esta certo|ta certo|"
                   r"perfeito|isso ai|ta|beleza|positivo)[.! ]*$")

@@ -149,7 +149,7 @@ def _juiz(fatos: str, conversa: str, esperado: str) -> dict:
         "- fato: disse algo falso (dia, data, dia da semana, 'amanhã'/'semana que vem' errado, horário, profissional, "
         "convênio, preço), ofereceu horário que a agenda não mostrou como livre, marcou errado, ou deixou de fazer o essencial do esperado;\n"
         "- regra: quebrou uma regra de conversa (mais de uma pergunta, pediu nome antes de oferecer horário, pediu licença "
-        "ou confirmação para marcar, despejou cadastro, horário fora do período pedido, mais de 3 horários);\n"
+        "ou confirmação para marcar, despejou cadastro, horário fora do período pedido, mais de 2 horários);\n"
         "- estilo: frase um pouco longa, tom pouco caloroso, escolha de palavras que poderia ser melhor (não reprova).\n"
         'Responda só com JSON: {"fato": ["..."], "regra": ["..."], "estilo": ["..."]}'
     )
