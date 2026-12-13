@@ -230,6 +230,13 @@ Em `/admin/nichos`:
 
 Atendimento = Parte 1 + Parte 3 + ficha da clínica + regras da agenda e do encaminhamento. Enquanto a Parte 1 ou a Parte 3 estiverem vazias, vale o texto que já estava no código.
 
+### Ativação e ficha pelo WhatsApp (dono.py)
+
+O "WhatsApp da recepção" da clínica é tratado como o dono: o que ele manda para o número da clínica não vira conversa de paciente.
+- **Ativação:** na primeira conexão (ou pelo botão em Configurações), o assistente manda 7 perguntas, uma por vez. As perguntas vêm do nicho (campo "Perguntas da ativação", uma por linha) ou do padrão. Endereço e horários já conhecidos vão como sugestão para só confirmar; preço, condição e pagamento nunca são sugeridos.
+- **Depois:** "a consulta agora é R$ 180" ou "pode usar emoji" atualizam a ficha. Mensagem do dono que não é mudança de ficha segue como conversa normal.
+- Ficha nova: primeiro preço, condição antes de marcar, como o paciente marca, emoji (desligado por padrão).
+
 ---
 
 ## Área da clínica (clinicas.py)

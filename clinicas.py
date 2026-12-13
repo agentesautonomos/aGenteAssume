@@ -679,6 +679,9 @@ async def evento_conexao(c: dict, estado: str):
             salvar_clinica(c)
             marcar_etapa(c["slug"], "conectou")
             await avisar_equipe_aga(f"{c['nome']} conectou o WhatsApp.", "Clínica conectou o WhatsApp")
+            import dono as DONO
+            if not DONO.estado(c["slug"]).get("etapa"):
+                await DONO.iniciar(c)
 
 
 # ============================================================
@@ -735,7 +738,7 @@ def montar_prompt(c: dict, conf: dict) -> str:
         p += ["=== PARTE 1: TOM E DIRETRIZ GERAL ===", NI.preencher(parte1, nome_cl),
               f"Neste atendimento você é {nome_ass}, e atende pelo WhatsApp os clientes da {nome_cl}."]
     else:
-        p += _tom_antigo(nome_cl, nome_ass)
+        p += [x.replace(" e sem emoji", "") if conf.get("emoji") else x for x in _tom_antigo(nome_cl, nome_ass)]
     if parte3:
         p += ["", "=== PARTE 3: MANUAL DO ATENDIMENTO ===", NI.preencher(parte3, nome_cl)]
     p += [
@@ -766,9 +769,16 @@ def _tom_antigo(nome_cl: str, nome_ass: str) -> list:
 
 def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool):
     for rot, ch in (("Endereço", "endereco"), ("Funcionamento", "funcionamento"),
-                    ("Convênios aceitos pela clínica", "convenios"), ("Formas de pagamento", "pagamento")):
+                    ("Convênios aceitos pela clínica", "convenios"), ("Formas de pagamento", "pagamento"),
+                    ("Primeiro preço (o que mais perguntam)", "primeiro_preco"),
+                    ("Condição que o paciente precisa saber antes de marcar", "condicao"),
+                    ("Como o próximo passo acontece", "proximo_passo")):
         if conf.get(ch):
             p.append(f"{rot}: {conf[ch]}")
+    if conf.get("emoji"):
+        p.append("Emoji: o dono permite usar emoji, com moderação (no máximo um por mensagem).")
+    elif NI.obter_parte1().strip():
+        p.append("Emoji: não use emoji.")
     profs = [x for x in conf.get("profissionais", []) if x.get("nome")]
     com_agenda = AG.profs_com_agenda(conf)
     if profs:
@@ -1866,10 +1876,36 @@ async def webhook_clinica(slug: str, chave: str, request: Request):
             assumir(slug, tel, "celular da clínica")
         return {"status": "ok"}
 
-    registrar_msg(slug, tel, "paciente", texto, nome=d.get("senderName") or d.get("chatName") or "")
+    nome_wa = d.get("senderName") or d.get("chatName") or ""
+    import dono as DONO
+    if DONO.eh_dono(c, tel):
+        if DONO.em_ativacao(slug):
+            await DONO.responder_ativacao(c, texto)
+            return {"status": "ok"}
+        # pode ser mudanca de ficha ("a consulta agora e R$ 180"); se nao for, segue como conversa normal
+        t = asyncio.create_task(_mensagem_do_dono(c, tel, texto, nome_wa))
+        _tarefas.add(t)
+        t.add_done_callback(_tarefas.discard)
+        return {"status": "ok"}
+    _receber_paciente(c, tel, texto, nome_wa)
+    return {"status": "ok"}
+
+
+def _receber_paciente(c: dict, tel: str, texto: str, nome: str):
+    slug = c["slug"]
+    registrar_msg(slug, tel, "paciente", texto, nome=nome)
     if c.get("bot_ativo") and situacao(c) == "ativa" and conv(slug, tel)["estado"] == "assistente":
         agendar_resposta(slug, tel)
-    return {"status": "ok"}
+
+
+async def _mensagem_do_dono(c: dict, tel: str, texto: str, nome: str):
+    import dono as DONO
+    try:
+        if await DONO.mensagem_do_dono(c, texto):
+            return
+    except Exception as e:
+        print(f"CLINICA {c['slug']} mensagem do dono: {e}")
+    _receber_paciente(obter_clinica(c["slug"]) or c, tel, texto, nome)
 
 
 # ============================================================
@@ -3196,8 +3232,13 @@ def painel_config(salvo: str = "", logo: str = "", s: dict = Depends(exigir_logi
         <div>{campo('endereco', 'Endereço', 'Rua X, 123, sala 4, Porto Alegre')}</div>
         <div>{campo('funcionamento', 'Horário de funcionamento', 'Seg a sex 8h–19h; sáb 8h–12h')}</div>
         <div>{campo('pagamento', 'Formas de pagamento', 'Pix, cartão em até 6x')}</div>
+        <div>{campo('primeiro_preco', 'O primeiro preço que todo mundo pergunta', 'Avaliação R$ 150')}</div>
+        <div>{campo('proximo_passo', 'Como o paciente marca', 'O assistente marca direto na agenda')}</div>
       </div>
       {campo('convenios', 'Convênios aceitos pela clínica', 'Unimed Odonto, Amil Dental, OdontoPrev', True)}
+      {campo('condicao', 'O que o paciente precisa saber antes de marcar', 'Convênio só com carteirinha em dia', True)}
+      <label style="margin-top:12px;display:flex;gap:8px;color:var(--tinta);font-size:14.5px"><input type="checkbox" name="emoji" value="1"{' checked' if conf.get('emoji') else ''}>
+        <span>O assistente pode usar emoji (desligado, ele escreve sem emoji)</span></label>
     </div>
     <div class="card"><div class="linha" style="justify-content:space-between;margin-bottom:8px"><h2 style="margin:0">Profissionais</h2>
       <a class="btn sec peq" href="/painel/profissionais">{'Ver e editar' if profs else 'Adicionar'}</a></div>{resumo_profs}</div>
@@ -3221,6 +3262,7 @@ def painel_config(salvo: str = "", logo: str = "", s: dict = Depends(exigir_logi
     <div class="linha" style="margin-bottom:16px"><button class="btn">Salvar</button>
       <a href="/painel/experimentar" style="font-size:14px">Ver como ele responde</a></div>
     </form>
+    {html_card_ativacao(c)}
     <div class="card"><details><summary>Ver o texto que o assistente recebe</summary><pre>{esc(montar_prompt(c, conf))}</pre></details></div>
     <div class="card"><h2>Acesso</h2><p style="font-size:14px">Você entrou como <b>{esc(s['usuario']['email'])}</b>.
       <a href="/painel/senha">Trocar senha</a></p></div>"""
@@ -3232,8 +3274,10 @@ async def painel_config_post(request: Request, s: dict = Depends(exigir_login)):
     slug = s["clinica"]["slug"]
     f = await request.form()
     conf = obter_conf(slug)
-    for ch in ("nome_assistente", "endereco", "funcionamento", "pagamento", "convenios", "encaminhar_quando", "extra"):
+    for ch in ("nome_assistente", "endereco", "funcionamento", "pagamento", "convenios", "encaminhar_quando", "extra",
+               "primeiro_preco", "condicao", "proximo_passo"):
         conf[ch] = str(f.get(ch, "")).strip()[:4000]
+    conf["emoji"] = "1" if f.get("emoji") else ""
     conf["atende_feriados"] = "1" if f.get("atende_feriados") else ""
     for ch, maximo in (("ag_antecedencia_h", 240), ("ag_janela_dias", 180), ("ag_antecedencia_mudar_h", 720)):
         v = so_digitos(f.get(ch, ""))
@@ -3243,6 +3287,31 @@ async def painel_config_post(request: Request, s: dict = Depends(exigir_login)):
     conf["atualizado_por"] = s["usuario"]["email"]
     salvar_conf(slug, conf)
     return RedirectResponse("/painel/configuracoes?salvo=1", status_code=303)
+
+
+def html_card_ativacao(c: dict) -> str:
+    import dono as DONO
+    e = DONO.estado(c["slug"])
+    if e.get("fim"):
+        st = f"Feita {ha_quanto(e['fim'])}."
+    elif e.get("etapa"):
+        st = f"Em andamento: pergunta {e['etapa']} de 7."
+    else:
+        st = "Ainda não feita."
+    sem_tel = "" if so_digitos(c.get("recepcao_tel", "")) else " Falta o WhatsApp da recepção."
+    return (f'<form method="post" action="/painel/ativacao" class="card"><h2>Ativação pelo WhatsApp</h2>'
+            f'<p style="font-size:14px">O assistente manda 7 perguntas para o WhatsApp da recepção e preenche esta ficha '
+            f'com as respostas. {esc(st)}{esc(sem_tel)}</p>'
+            f'<div style="margin-top:10px"><button class="btn sec">{"Refazer" if e.get("etapa") else "Começar"} a ativação</button></div>'
+            '</form>')
+
+
+@router.post("/painel/ativacao")
+async def painel_ativacao(s: dict = Depends(exigir_login)):
+    import dono as DONO
+    c = obter_clinica(s["clinica"]["slug"])
+    ok = await DONO.iniciar(c)
+    return RedirectResponse("/painel/configuracoes" + ("?salvo=1" if ok else ""), status_code=303)
 
 
 @router.get("/painel/senha", response_class=HTMLResponse)
