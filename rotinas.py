@@ -237,10 +237,24 @@ async def _retomar(c: dict, conf: dict, tel: str, agora: datetime):
     await CL.enviar(c, tel, txt)
 
 
+async def alertas_de_limite(agora: datetime):
+    """Aviso interno (uma vez por mês e clínica) quando o assistente passa do limite de mensagens do plano."""
+    for c in CL.listar_clinicas():
+        u = CL.uso_do_mes(c)
+        if not u["acima"]:
+            continue
+        if not CL.R.set(CL.K(c["slug"], "alerta_limite", u["mes"]), "1", nx=True, ex=40 * 86400):
+            continue
+        await CL.avisar_equipe_aga(
+            f"{c.get('nome', c['slug'])} passou do limite de mensagens em {u['mes']}: {u['mensagens']} de {u['limite']}. "
+            f"Acima do limite: {u['acima']} (cerca de {CL.fmt_reais(u['excedente_reais'])}).", "Clínica passou do limite")
+
+
 async def rodada():
     agora = CL.agora()
     await resumos(agora)
     await retomadas(agora)
+    await alertas_de_limite(agora)
 
 
 async def loop():

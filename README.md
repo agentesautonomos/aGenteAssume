@@ -270,6 +270,10 @@ O horário de funcionamento vem da agenda dos profissionais (sem agenda: seg a s
 - Nutrição do lead que parou: uma retomada de onde parou (1 dia; 2 dias depois da conversão), D+3, D+7 (com a média de resposta da cidade, se houver 3 ou mais medições) e, no fim, aviso para a equipe mandar o áudio do CEO. Só em horário comercial, uma por dia; quem responde volta para o começo; SAIR, "pagou" e conversa com a equipe param tudo.
 - Se o admin já salvou um texto próprio de isca ou de conversão, ele continua valendo: troque nas telas de leads.
 
+### Limite de mensagens do plano
+
+Cada mensagem do assistente conta em `cl:{slug}:msgs:{AAAA-MM}`. O limite fica no card Plano de `/admin/clinicas` (padrão 12.000 por mês, ou `LIMITE_MENSAGENS_MES`); acima dele, R$ 0,02 por mensagem. A página da clínica no admin mostra o uso do mês, e a equipe recebe um aviso (uma vez por mês) quando uma clínica passa do limite.
+
 ---
 
 ## Área da clínica (clinicas.py)

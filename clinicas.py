@@ -394,6 +394,9 @@ def registrar_msg(slug: str, tel: str, papel: str, texto: str, nome: str = "", a
         R.expire(dk, 400 * 86400)
     elif papel == "assistente":
         contar(slug, "respostas")
+        mk = K(slug, "msgs", agora().strftime("%Y-%m"))       # mensagens do assistente no mes (limite do plano)
+        R.incr(mk)
+        R.expire(mk, 400 * 86400)
 
 
 def historico(slug: str, tel: str, n: int = HIST_LIMITE) -> list:
@@ -3429,6 +3432,14 @@ def painel_senha_post(atual: str = Form(""), nova: str = Form(""), s: dict = Dep
 # ============================================================
 # ADMIN DA A GENTE ASSUME — cadastro de clinicas
 # ============================================================
+def html_uso(c: dict) -> str:
+    u = uso_do_mes(c)
+    txt = f"Mensagens do assistente em {u['mes']}: <b>{u['mensagens']}</b> de {u['limite']}"
+    if u["acima"]:
+        txt += f' · <b style="color:#9b1c1c">{u["acima"]} acima do limite (cerca de {fmt_reais(u["excedente_reais"])})</b>'
+    return txt
+
+
 def form_clinica(c: dict) -> str:
     def i(ch, rot, tipo="text", ex=""):
         return f'<label>{rot}</label><input type="{tipo}" name="{ch}" value="{esc(c.get(ch, ""))}" placeholder="{esc(ex)}">'
@@ -3529,6 +3540,7 @@ async def admin_clinica(slug: str, msg: str = "", admin: str = Depends(exigir_ad
     <div class="card"><h2>{esc(c['nome'])}</h2>
       <p style="font-size:14px">WhatsApp: <b>{esc(st['estado'])}</b>, {esc(st['detalhe'])}<br>
       Assistente: <b>{'ligado' if c.get('bot_ativo') else 'desligado'}</b><br>
+      {html_uso(c)}<br>
       Situação: <b>{esc(rotulo_situacao(c))}</b>{html_assinatura_admin(c)}</p>
       <label>Webhook "ao receber" desta clínica na Z-API</label>
       <input type="text" readonly value="{esc(url_webhook(c))}" onclick="this.select()">
@@ -3999,6 +4011,26 @@ def valor_plano() -> float | None:
         return None
 
 
+LIMITE_PADRAO = int(os.environ.get("LIMITE_MENSAGENS_MES", "12000"))   # ~10 profissionais, 40 atendimentos por dia
+PRECO_EXCEDENTE = 0.02                                                 # R$ por mensagem acima do limite
+
+
+def limite_mensagens(c: dict | None = None) -> int:
+    try:
+        v = int(str((c or {}).get("limite_mensagens") or obter_plano().get("limite") or LIMITE_PADRAO))
+        return v if v > 0 else LIMITE_PADRAO
+    except ValueError:
+        return LIMITE_PADRAO
+
+
+def uso_do_mes(c: dict, mes: str = "") -> dict:
+    mes = mes or agora().strftime("%Y-%m")
+    n = int(R.get(K(c["slug"], "msgs", mes)) or 0)
+    lim = limite_mensagens(c)
+    acima = max(0, n - lim)
+    return {"mes": mes, "mensagens": n, "limite": lim, "acima": acima, "excedente_reais": round(acima * PRECO_EXCEDENTE, 2)}
+
+
 def fmt_reais(v: float) -> str:
     return f"R$ {v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
@@ -4016,7 +4048,8 @@ def html_admin_plano() -> str:
       <div class="grid2"><div><label>Nome que aparece no Mercado Pago</label><input type="text" name="nome" value="{esc(p.get('nome', ''))}"></div>
       <div><label>Mensalidade em R$ (tudo incluído)</label><input type="text" name="valor" value="{esc(p.get('valor', ''))}" placeholder="ex.: 497"></div>
       <div><label>Instalação em R$ (só no primeiro pagamento por Pix ou cartão; 0 para não cobrar)</label><input type="text" name="instalacao" value="{esc(p.get('instalacao', ''))}" placeholder="ex.: 0"></div>
-      <div><label>Dias liberados por pagamento (Pix ou cartão)</label><input type="text" name="dias" value="{esc(p.get('dias', '') or 30)}" placeholder="30"></div></div>
+      <div><label>Dias liberados por pagamento (Pix ou cartão)</label><input type="text" name="dias" value="{esc(p.get('dias', '') or 30)}" placeholder="30"></div>
+      <div><label>Limite de mensagens do assistente por mês (acima disso, R$ 0,02 por mensagem)</label><input type="text" name="limite" value="{esc(p.get('limite', '') or LIMITE_PADRAO)}"></div></div>
       <p style="font-size:13px;color:var(--txt2);margin-top:8px">Vale para as próximas assinaturas. Quem já assinou continua no valor que assinou.
       {('Plano no Mercado Pago: <span class="mono">' + esc(p.get('mp_plan_id', '')) + '</span>') if p.get('mp_plan_id') else 'Ainda não criado no Mercado Pago.'}</p>
       <div style="margin-top:10px"><button class="btn sec">Salvar plano</button></div></form>"""
@@ -4029,7 +4062,8 @@ async def admin_plano(request: Request, admin: str = Depends(exigir_admin)):
         return str(f.get(ch, "")).strip().replace("R$", "").replace(",", ".").strip()
     R.set("cl:plano", json.dumps({**obter_plano(), "nome": str(f.get("nome", "")).strip()[:120] or "a gente assume",
                                   "valor": _num("valor"), "instalacao": _num("instalacao"),
-                                  "dias": so_digitos(f.get("dias", "")) or "30"}))
+                                  "dias": so_digitos(f.get("dias", "")) or "30",
+                                  "limite": so_digitos(f.get("limite", "")) or str(LIMITE_PADRAO)}))
     plano, erro = await garantir_plano_mp()
     msg = f"Plano salvo e criado no Mercado Pago ({plano['mp_plan_id']})." if plano else f"Plano salvo, mas: {erro}"
     return RedirectResponse("/admin/clinicas?msg=" + quote(msg), status_code=303)
