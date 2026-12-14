@@ -342,12 +342,14 @@ def salvar_nicho(telefone: str, nicho: str):
 
 
 def listar_nichos_disponiveis() -> dict:
-    """Retorna {nome_do_arquivo: primeira_linha} para todo arquivo que comeca com nicho_."""
+    """Retorna {nicho_<id>: primeira_linha} so dos nichos cadastrados em /admin/nichos que tem Parte 2.
+    Arquivo nicho_* solto (sem nicho cadastrado) e ignorado."""
+    import nichos as NI
     resultado = {}
-    for arq in listar_arquivos():
-        nome = arq["nome"]
-        if nome.startswith(NICHO_ARQUIVO_PREFIX):
-            conteudo = obter_arquivo(nome) or ""
+    for n in NI.listar_nichos():
+        nome = f"{NICHO_ARQUIVO_PREFIX}{n['id']}"
+        conteudo = obter_arquivo(nome) or ""
+        if conteudo.strip():
             resultado[nome] = conteudo.strip().split("\n")[0][:120]
     return resultado
 
@@ -433,7 +435,6 @@ LEAD_PREFIX         = "lead:"
 CONTATO_PEND_PREFIX = "contato_pendente:"
 DEMORA_PREFIX       = "demora:"
 LEAD_INFO_PREFIX    = "lead_info:"
-OI_TEXTO_KEY        = "config:isca_texto"
 OI_TEXTO_PADRAO     = "Oi, boa tarde! Vocês fazem clareamento dental? Queria saber quanto custa e se tem vaga essa semana"
 DEMORA_LIMITE_MIN   = float(os.environ.get("DEMORA_LIMITE_MIN", "5"))
 
@@ -449,7 +450,7 @@ def agora_brasilia() -> datetime:
 
 
 def obter_oi_texto() -> str:
-    return r.get(OI_TEXTO_KEY) or OI_TEXTO_PADRAO
+    return OI_TEXTO_PADRAO   # texto da Parte 2; muda no codigo
 
 
 def normalizar_telefone(valor) -> str | None:
@@ -799,7 +800,6 @@ def processar_retorno_lead(telefone: str):
 
 
 SEP_MSG          = "\n\n<<<MSG>>>\n\n"   # separa mensagens que saem separadas no WhatsApp
-PITCH_KEY        = "config:pitch_conversao"
 PITCH_ENVIADO    = "pitch_enviado:"
 PITCH_PADRAO = (                       # Parte 2 do Francisco, "6. Conversao"
     "É isso que seu paciente deve receber, mesmo às 23h de um domingo.\n\n"
@@ -814,7 +814,7 @@ RE_CONVERSAO = re.compile(r"\[\s*CONVERS[AÃ]O\s*\]", re.I)
 
 
 def obter_pitch() -> str:
-    return r.get(PITCH_KEY) or PITCH_PADRAO
+    return PITCH_PADRAO   # texto da Parte 2; muda no codigo
 
 
 def consumo_texto(telefone: str) -> str:
@@ -2584,6 +2584,8 @@ async def painel_arquivos(admin: str = Depends(verificar_admin), salvo: str = ""
     for arq in arquivos:
         kb = round(arq["tamanho"] / 1024, 1)
         nome_arq = arq["nome"]
+        if nome_arq.startswith(NICHO_ARQUIVO_PREFIX):
+            continue   # roteiros de nicho ficam em /admin/nichos (Parte 2)
         rows += f"""
         <div class="aluno-row">
             <div>
@@ -2608,6 +2610,7 @@ async def painel_arquivos(admin: str = Depends(verificar_admin), salvo: str = ""
         <h2>Arquivos de Referencia</h2>
         <p style="font-size:13px;color:#888;margin-bottom:16px;">
             Faca upload de PDFs ou arquivos de texto. Depois use <code>[nome]</code> no prompt.
+            Os roteiros de cada nicho (Parte 2) ficam em <a href="/admin/nichos">Nichos</a>.
         </p>
         {rows}
     </div>
@@ -2615,7 +2618,8 @@ async def painel_arquivos(admin: str = Depends(verificar_admin), salvo: str = ""
         <h2>Enviar Arquivos</h2>
         <p style="font-size:13px;color:#888;margin-bottom:12px;">
             Selecione quantos arquivos quiser (PDF, TXT ou MD). O nome de cada um vira o nome de referencia:
-            <code>nicho_dentista.txt</code> vira <code>[nicho_dentista]</code>. Se ja existir um com o mesmo nome, ele e substituido.
+            <code>tabela_precos.txt</code> vira <code>[tabela_precos]</code>. Se ja existir um com o mesmo nome, ele e substituido.
+            Arquivo com nome comecando por <code>nicho_</code> e ignorado: suba a Parte 2 em <a href="/admin/nichos">Nichos</a>.
         </p>
         <form method="post" action="/admin/arquivos" enctype="multipart/form-data">
             <div style="margin-bottom:16px;">
@@ -2648,7 +2652,7 @@ async def upload_arquivo(
     arquivos: list[UploadFile] = File(...),
     admin: str = Depends(verificar_admin)
 ):
-    novos, substituidos, vazios = 0, 0, 0
+    novos, substituidos, vazios, ignorados_nicho = 0, 0, 0, 0
     for arq in arquivos:
         if not arq.filename:
             continue
@@ -2659,6 +2663,9 @@ async def upload_arquivo(
             continue
         base = arq.filename.rsplit(".", 1)[0] if "." in arq.filename else arq.filename
         nome_seguro = re.sub(r"[^a-zA-Z0-9_\-]", "", base).lower() or "arquivo"
+        if nome_seguro.startswith(NICHO_ARQUIVO_PREFIX):
+            ignorados_nicho += 1
+            continue
         if obter_arquivo(nome_seguro) is not None:
             substituidos += 1
         else:
@@ -2667,6 +2674,8 @@ async def upload_arquivo(
     partes = [f"{novos} novo(s)", f"{substituidos} substituido(s)"]
     if vazios:
         partes.append(f"{vazios} vazio(s) ignorado(s)")
+    if ignorados_nicho:
+        partes.append(f"{ignorados_nicho} de nicho ignorado(s): suba em Nichos")
     return RedirectResponse(url="/admin/arquivos?msg=" + quote("Enviados: " + ", ".join(partes)), status_code=303)
 
 
@@ -2762,25 +2771,6 @@ def painel_leads(admin: str = Depends(verificar_admin), msg: str = ""):
             <textarea name="texto" style="min-height:130px" placeholder="Dr Joao ; 11 99999-8888 ; dentista&#10;Ana ; (51) 98888-7777 ; nutricionista&#10;5511977776666"></textarea>
             <br><br>
             <button type="submit" class="btn btn-primary">Importar</button>
-        </form>
-    </div>
-
-    <div class="card">
-        <h2>Mensagem da isca</h2>
-        <p style="font-size:13px;color:#888;margin-bottom:10px;">Pergunta que o sistema manda no lugar de um paciente (ex: <code>Vocês fazem clareamento? Quanto custa?</code>). Enviar em horario comercial (seg a sex, 8h as 19h).</p>
-        <form method="post" action="/admin/leads/texto" style="display:flex;gap:10px;align-items:center">
-            <input type="text" name="oi_texto" value="{esc(obter_oi_texto())}">
-            <button type="submit" class="btn btn-primary">Salvar</button>
-        </form>
-    </div>
-
-    <div class="card">
-        <h2>Mensagem final (conversao)</h2>
-        <p style="font-size:13px;color:#888;margin-bottom:10px;">Enviada automaticamente depois de {DEMO_TROCAS} respostas da demo. Opcionalmente use <code>{{CONSUMO}}</code> para o custo real da conversa.</p>
-        <form method="post" action="/admin/leads/pitch">
-            <textarea name="pitch" style="min-height:230px">{esc(obter_pitch())}</textarea>
-            <br><br>
-            <button type="submit" class="btn btn-primary">Salvar</button>
         </form>
     </div>
 
@@ -3153,18 +3143,6 @@ def funil_html() -> str:
         <p style="font-size:13px;color:#888;margin:10px 0 8px;">Quem responde "não quero", "pare", "sem interesse" e parecidos é bloqueado na hora e nunca mais recebe mensagem do sistema. "Testando" e "Pagou" são marcados aqui.</p>
         {linhas}
     </div>"""
-
-
-@app.post("/admin/leads/pitch")
-async def leads_pitch(pitch: str = Form(""), admin: str = Depends(verificar_admin)):
-    r.set(PITCH_KEY, pitch.strip() or PITCH_PADRAO)
-    return _redir_leads("Mensagem de venda salva")
-
-
-@app.post("/admin/leads/texto")
-async def leads_texto(oi_texto: str = Form(""), admin: str = Depends(verificar_admin)):
-    r.set(OI_TEXTO_KEY, oi_texto.strip() or OI_TEXTO_PADRAO)
-    return _redir_leads("Mensagem da isca salva")
 
 
 # ============================================================
