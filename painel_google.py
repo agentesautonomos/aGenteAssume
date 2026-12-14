@@ -3,9 +3,10 @@ import os
 import secrets
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Form
+from fastapi import APIRouter, BackgroundTasks, Depends, Form
 from fastapi.responses import RedirectResponse
 
+import agenda as AG
 import clinicas as CL
 import google_agenda as GA
 
@@ -48,7 +49,8 @@ def conectar(s: dict = Depends(CL.exigir_login)):
 
 
 @router.get("/painel/google/retorno")
-def retorno(code: str = "", state: str = "", error: str = "", s: dict = Depends(CL.exigir_login)):
+def retorno(tarefas: BackgroundTasks, code: str = "", state: str = "", error: str = "",
+            s: dict = Depends(CL.exigir_login)):
     slug = s["clinica"]["slug"]
     dono_estado = CL.R.get(f"cl:google_estado:{state}") if state else None
     CL.R.delete(f"cl:google_estado:{state}")
@@ -58,6 +60,7 @@ def retorno(code: str = "", state: str = "", error: str = "", s: dict = Depends(
     erro = GA.trocar_codigo(slug, code, _retorno())
     if erro:
         return RedirectResponse("/painel/agenda?erro=" + quote(f"Não deu para conectar o Google Agenda: {erro}"), status_code=303)
+    tarefas.add_task(AG.enviar_ao_google, slug)          # consultas que ja estavam marcadas
     return RedirectResponse("/painel/agenda?msg=" + quote("Google Agenda conectado."), status_code=303)
 
 

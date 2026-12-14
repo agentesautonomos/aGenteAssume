@@ -117,3 +117,38 @@ def test_card_da_agenda(monkeypatch, ambiente):
     ambiente.set(f"cl:{SLUG}:google", json.dumps({"refresh_token": "r", "email": "dono@gmail.com"}))
     html = PG.card(SLUG, [ANA])
     assert "dono@gmail.com" in html and "Só Dra. Ana Souza" in html
+
+
+def test_conectar_sem_a_caixa_da_agenda_nao_conecta(monkeypatch, ambiente):
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "cid")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "seg")
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: Resp(200, {
+        "refresh_token": "r", "access_token": "a", "expires_in": 3600,
+        "scope": "https://www.googleapis.com/auth/userinfo.email openid"}))
+    assert GA.trocar_codigo(SLUG, "code", "https://app/painel/google/retorno") == GA.FALTOU_AGENDA
+    assert not GA.conectado(SLUG)
+
+
+def test_403_sem_permissao_desconecta_e_avisa(conf, google, monkeypatch):
+    monkeypatch.setattr(httpx, "request", lambda *a, **k: Resp(403, {"error": {"message": "Request had insufficient authentication scopes."}}))
+    ok, it = AG.reservar(SLUG, conf, ANA, date(2026, 11, 24), "09:00", {"paciente": "Maria"})
+    assert ok and not it.get("google_id")
+    assert not GA.conectado(SLUG) and "permissão da agenda" in GA.dados(SLUG)["erro"]
+    import painel_google as PG
+    assert "permissão da agenda" in PG.card(SLUG, [ANA])
+
+
+def test_ao_conectar_leva_as_consultas_que_ja_existiam(conf, ambiente, monkeypatch):
+    from datetime import datetime, timedelta
+    amanha = datetime.now(AG.BR).date() + timedelta(days=1)
+    while amanha.weekday() >= 5:
+        amanha += timedelta(days=1)
+    ok, it = AG.reservar(SLUG, conf, ANA, amanha, "09:00", {"paciente": "Maria"})
+    assert ok and not it.get("google_id")
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "cid")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "seg")
+    monkeypatch.setattr(httpx, "request", lambda m, u, **k: Resp(200, {"id": "g9"} if m == "POST" else {"items": []}))
+    ambiente.set(f"cl:{SLUG}:google", json.dumps({"refresh_token": "r", "access_token": "a", "expira": time.time() + 999}))
+    assert AG.enviar_ao_google(SLUG) == 1
+    assert AG.obter(SLUG, it["id"])["google_id"] == "g9"
+    assert AG.enviar_ao_google(SLUG) == 0
