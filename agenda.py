@@ -391,6 +391,18 @@ def _google(slug: str, it: dict) -> dict:
     return it
 
 
+def enviar_ao_google(slug: str, dias: int = 90) -> int:
+    """Depois de conectar o Google: leva as consultas de hoje em diante que ainda nao estao la."""
+    if not GA.conectado(slug):
+        return 0
+    n = 0
+    for it in listar(slug, datetime.now(BR).date(), datetime.now(BR).date() + timedelta(days=dias)):
+        if it.get("tipo") == "consulta" and not it.get("google_id"):
+            if _google(slug, it).get("google_id"):
+                n += 1
+    return n
+
+
 def mover(slug: str, conf: dict, iid: str, prof: dict, dia: date, hora: str,
           encaixe: bool = False, por: str = "") -> tuple[bool, dict | str]:
     with trava(slug):

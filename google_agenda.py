@@ -69,6 +69,10 @@ def url_autorizacao(retorno: str, estado: str) -> str:
                                        "include_granted_scopes": "true", "state": estado})
 
 
+FALTOU_AGENDA = ("faltou marcar a permissão da agenda. Clique em Integrar de novo e, na tela do Google, "
+                 "marque a caixa da agenda (ou Selecionar tudo).")
+
+
 def trocar_codigo(slug: str, codigo: str, retorno: str) -> str:
     """'' se conectou; senão o erro."""
     try:
@@ -80,6 +84,8 @@ def trocar_codigo(slug: str, codigo: str, retorno: str) -> str:
         return f"{type(e).__name__}: {e}"
     if r.status_code >= 300 or not t.get("refresh_token"):
         return t.get("error_description") or t.get("error") or f"resposta {r.status_code}"
+    if "scope" in t and "calendar" not in t["scope"]:      # a caixa da agenda vem desmarcada na tela do Google
+        return FALTOU_AGENDA
     email = ""
     try:
         u = httpx.get("https://www.googleapis.com/oauth2/v3/userinfo",
@@ -130,6 +136,10 @@ def _api(slug: str, metodo: str, caminho: str, **kw):
     r = httpx.request(metodo, API + caminho, headers={"Authorization": f"Bearer {tk}"}, timeout=10, **kw)
     if r.status_code >= 300 and r.status_code != 410:
         print(f"GOOGLE {slug} {metodo} {caminho}: {r.status_code} {r.text[:200]}")
+        if r.status_code == 403 and "insufficient" in r.text.lower():   # conectou sem a permissao da agenda
+            d = dados(slug)
+            d.update({"refresh_token": "", "access_token": "", "erro": "O Google Agenda não foi conectado: " + FALTOU_AGENDA})
+            _salvar(slug, d)
         return None
     return r.json() if r.content else {}
 
