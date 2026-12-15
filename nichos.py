@@ -77,8 +77,24 @@ def nicho_id(txt: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", t).strip("_")[:40]
 
 
+# Ajustes do PO aplicados na Parte 1 que já está salva (linha antiga -> linha nova). Roda uma vez por texto.
+_AJUSTES_PARTE1 = [
+    ("Tem fidelidade? | Não.",
+     "Tem fidelidade ou taxa de instalação? | Não. Só a mensalidade de R$ 89, sem fidelidade e sem taxa de instalação."),
+]
+
+
 def obter_parte1() -> str:
-    return R.get(CHAVE_PARTE1) or ""
+    """Parte 1 salva no admin (a versão do PO fica em nichos_padrao/parte1.txt, para referência)."""
+    v = R.get(CHAVE_PARTE1)
+    if not v:
+        return ""
+    linhas = v.split("\n")
+    novo = [next((b for a, b in _AJUSTES_PARTE1 if ln.strip() == a), ln) for ln in linhas]
+    if novo != linhas:
+        v = "\n".join(novo)
+        R.set(CHAVE_PARTE1, v)
+    return v
 
 
 def salvar_parte1(texto: str):

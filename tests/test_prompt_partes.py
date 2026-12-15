@@ -112,3 +112,14 @@ def test_dentistas_ja_vem_com_os_arquivos_do_po():
     n["biblioteca"] = "Atendem sábado? | Sim."                          # o que o admin salvar vale
     NI.salvar_nicho(n)
     assert len(BIB.modelos_do_nicho(NI.obter_nicho("dentistas"))) == 1
+
+
+def test_parte1_salva_recebe_o_ajuste_de_15_12(ambiente):
+    antigo = open("nichos_padrao/parte1.txt", encoding="utf-8").read().replace(
+        "Tem fidelidade ou taxa de instalação? | Não. Só a mensalidade de R$ 89, sem fidelidade e sem taxa de instalação.",
+        "Tem fidelidade? | Não.")
+    NI.salvar_parte1(antigo)
+    p = NI.obter_parte1()
+    assert "Tem fidelidade ou taxa de instalação? | Não. Só a mensalidade de R$ 89" in p
+    assert "Tem fidelidade? | Não." not in p and p == open("nichos_padrao/parte1.txt", encoding="utf-8").read().strip()
+    assert ambiente.get(NI.CHAVE_PARTE1) == p
