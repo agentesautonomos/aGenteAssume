@@ -102,3 +102,13 @@ def test_telas_do_admin_abrem(cli):
     assert c.get("/admin/nichos/dentistas").status_code == 200
     assert c.get("/admin/nichos/nao_existe").status_code == 404
     assert "/admin/nichos" in c.get("/admin/clinicas").text
+
+
+def test_dentistas_ja_vem_com_os_arquivos_do_po():
+    n = NI.obter_nicho("dentistas")
+    assert len(n["perguntas_ativacao"].splitlines()) == 7 and "encaixado" in n["perguntas_ativacao"]
+    import biblioteca as BIB
+    assert len(BIB.modelos_do_nicho(n)) == 23
+    n["biblioteca"] = "Atendem sábado? | Sim."                          # o que o admin salvar vale
+    NI.salvar_nicho(n)
+    assert len(BIB.modelos_do_nicho(NI.obter_nicho("dentistas"))) == 1
