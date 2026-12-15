@@ -305,6 +305,7 @@ Fluxo: `agenteassume.com.br` → botão Entrar → `app.agenteassume.com.br/entr
 | `RESEND_API_KEY` ou `BREVO_API_KEY` | Envio de e-mail por API (o plano Hobby do Railway bloqueia SMTP) |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | Envio por SMTP (só no plano Pro do Railway) |
 | `AVISO_EMAIL`, `AVISO_WHATSAPP` | Onde vocês recebem "clínica nova pagou" |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Todos os avisos da equipe também no Telegram (queda do WhatsApp de clínica a cada 5 min, limite, etc.). Não depende do nosso WhatsApp |
 | `CLINICA_EXPERIMENTAR_LIMITE` | Mensagens por dia na aba Experimentar do painel (padrão 60; o admin muda por clínica) |
 | `ZAPI_PARTNER_TOKEN` | Token de parceiro (integrador) da Z-API. Com ele, a instância da clínica é criada e assinada sozinha depois do pagamento. Usa o `ZAPI_CLIENT_TOKEN` da conta. |
 

@@ -24,14 +24,14 @@ def card(slug: str, profs: list) -> str:
     d = GA.dados(slug)
     if not d.get("refresh_token"):
         erro = f'<p style="font-size:13px;color:#9b1c1c">{CL.esc(d["erro"])}</p>' if d.get("erro") else ""
-        return (f'<div class="card"><h2>Google Agenda</h2>{erro}<p style="font-size:14px">A agenda da clínica continua aqui. '
-                'Se você usa o Google Agenda, conecte: as consultas aparecem lá, e o que você marcar lá deixa o horário '
-                'ocupado aqui.</p><a class="btn sec" href="/painel/google/conectar">Integrar com o Google Agenda</a></div>')
+        return (f'<div class="card"><h2>Google Agenda</h2>{erro}<p style="font-size:14px">Já usa o Google Agenda? '
+                'Integre para os horários ficarem iguais nos dois lugares.</p>'
+                '<a class="btn sec" href="/painel/google/conectar">Integrar com o Google Agenda</a></div>')
     opts = '<option value="">Todos os profissionais</option>' + "".join(
         f'<option value="{CL.esc(p["id"])}"{" selected" if p["id"] == d.get("prof_id") else ""}>Só {CL.esc(p["nome"])}</option>'
         for p in profs)
-    return (f'<div class="card"><h2>Google Agenda</h2><p style="font-size:14px">Conectado'
-            f'{" com " + CL.esc(d["email"]) if d.get("email") else ""}. As consultas vão para o Google, e os compromissos '
+    return (f'<div class="card"><h2>Google Agenda</h2><p style="font-size:14px">Integrado com o Google Agenda'
+            f'{" (" + CL.esc(d["email"]) + ")" if d.get("email") else ""}. As consultas vão para o Google, e os compromissos '
             'de lá ocupam o horário aqui.</p>'
             f'<form method="post" action="/painel/google/prof" style="margin-top:8px"><label>Os compromissos do Google ocupam o horário de</label>'
             f'<select name="prof">{opts}</select> <button class="btn sec peq">Salvar</button></form>'

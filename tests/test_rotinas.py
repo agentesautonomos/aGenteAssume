@@ -104,3 +104,53 @@ def test_retomada_nao_sai_fora_do_horario_nem_com_consulta(clinica, relogio, con
     em(relogio, br(2026, 11, 25, 9))
     asyncio.run(RT.retomadas(CL.agora()))
     assert not env                                         # ja tem o proximo passo
+
+
+def test_queda_do_whatsapp_da_clinica_avisa_uma_vez_e_a_volta(clinica, monkeypatch):
+    avisos, estado = [], {"e": "desconectado"}
+
+    async def avisar(texto, assunto=""):
+        avisos.append(texto)
+
+    async def status(c_):
+        return {"estado": estado["e"], "detalhe": "QR Code"}
+    monkeypatch.setattr(CL, "avisar_equipe_aga", avisar)
+    monkeypatch.setattr(CL, "status_conexao", status)
+    t0 = CL.agora()
+    asyncio.run(RT.quedas_de_whatsapp(t0))
+    asyncio.run(RT.quedas_de_whatsapp(t0 + timedelta(minutes=5)))
+    assert len(avisos) == 1 and "caiu" in avisos[0]
+    estado["e"] = "erro"                                       # nao deu para consultar: nao conta
+    asyncio.run(RT.quedas_de_whatsapp(t0 + timedelta(minutes=10)))
+    estado["e"] = "conectado"
+    asyncio.run(RT.quedas_de_whatsapp(t0 + timedelta(minutes=20)))
+    assert len(avisos) == 2 and "voltou" in avisos[1] and "20 min" in avisos[1]
+
+
+def test_aviso_da_equipe_vai_pelo_telegram(monkeypatch):
+    import httpx
+    enviados = []
+
+    class Cli:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, json=None):
+            enviados.append((url, json))
+            return type("R", (), {"status_code": 200, "text": "ok"})()
+    monkeypatch.setattr(httpx, "AsyncClient", Cli)
+    monkeypatch.setattr(CL, "AVISO_EMAIL", "")
+    monkeypatch.setattr(CL, "AVISO_WHATSAPP", "")
+    asyncio.run(CL.avisar_equipe_aga("teste", "Assunto"))
+    assert not enviados                                        # sem as variaveis, nada
+    monkeypatch.setattr(CL, "TELEGRAM_BOT_TOKEN", "123:abc")
+    monkeypatch.setattr(CL, "TELEGRAM_CHAT_ID", "42")
+    asyncio.run(CL.avisar_equipe_aga("O WhatsApp caiu", "WhatsApp de clínica caiu"))
+    assert enviados[0][0].endswith("/bot123:abc/sendMessage") and enviados[0][1]["chat_id"] == "42"
+    assert "O WhatsApp caiu" in enviados[0][1]["text"]

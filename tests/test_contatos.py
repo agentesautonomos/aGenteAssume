@@ -115,3 +115,14 @@ def test_mensagem_pelo_celular_registra_o_dono(clinica):
                                                               "text": {"message": "oi Bia"}})
     info = CL.conv(SLUG, PAC)
     assert info.get("ultimo_dono_em") and info["estado"] == "humano"
+
+
+def test_numero_da_lista_nunca_atender_nao_recebe_resposta(clinica):
+    c, env, ia = clinica
+    cf = CL.obter_conf(SLUG)
+    cf["nunca_atender"] = "Mãe (51) 98888-7777"
+    CL.salvar_conf(SLUG, cf)
+    CL.registrar_msg(SLUG, PAC, "paciente", "filho, vem jantar hoje?")
+    rodar(CL.responder_paciente(SLUG, PAC))
+    assert not ia and not any(t == PAC for t, _ in env)
+    assert CT.lista_nunca(CL.obter_conf(SLUG)) >= {PAC}
