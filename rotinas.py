@@ -94,7 +94,7 @@ def texto_resumo(c: dict, n: dict) -> str:
             "simplesmente não podia pegar o celular. Sem se perguntar se o cliente foi atendido ou se precisava responder "
             "naquele momento.\n\n"
             + (f"{frase} " if n["passos"] else "") + perdidos + "\n\n"
-            + (nicho.get("frase_fechamento") or "A gente assume. Você só ganha."))
+            + NI.ASSINATURA)
 
 
 def texto_segunda(c: dict, chegou_alguem: bool) -> str:
@@ -250,11 +250,43 @@ async def alertas_de_limite(agora: datetime):
             f"Acima do limite: {u['acima']} (cerca de {CL.fmt_reais(u['excedente_reais'])}).", "Clínica passou do limite")
 
 
+async def quedas_de_whatsapp(agora: datetime):
+    """A cada rodada (5 min) confere o WhatsApp de cada clínica ativa e avisa a equipe quando cai e quando volta.
+    'erro' (não deu para consultar) não conta como queda."""
+    for c in CL.listar_clinicas():
+        if not c.get("bot_ativo") or c.get("desativada") or CL.situacao(c) != "ativa":
+            continue
+        try:
+            st = await CL.status_conexao(c)
+        except Exception as e:
+            print(f"ROTINA {c['slug']} status: {e}")
+            continue
+        chave = CL.K(c["slug"], "queda_whatsapp")
+        nome = c.get("nome", c["slug"])
+        if st["estado"] == "desconectado":
+            if CL.R.set(chave, agora.isoformat(timespec="seconds"), nx=True):
+                await CL.avisar_equipe_aga(f"O WhatsApp da {nome} caiu: {st.get('detalhe', '')}",
+                                           "WhatsApp de clínica caiu")
+        elif st["estado"] == "conectado":
+            desde = CL.R.get(chave)
+            if desde:
+                CL.R.delete(chave)
+                try:
+                    a, d = agora, datetime.fromisoformat(desde)
+                    minutos = int(((a.replace(tzinfo=None) if a.tzinfo else a)
+                                   - (d.replace(tzinfo=None) if d.tzinfo else d)).total_seconds() // 60)
+                except ValueError:
+                    minutos = 0
+                await CL.avisar_equipe_aga(f"O WhatsApp da {nome} voltou. Ficou fora cerca de {minutos} min.",
+                                           "WhatsApp de clínica voltou")
+
+
 async def rodada():
     agora = CL.agora()
     await resumos(agora)
     await retomadas(agora)
     await alertas_de_limite(agora)
+    await quedas_de_whatsapp(agora)
 
 
 async def loop():

@@ -9,6 +9,8 @@ Quais conversas o assistente assume (handoff do Francisco: "Regras de negócio d
 - Conversa pessoal: na primeira mensagem de um contato, se for claramente pessoal, o assistente não
   responde, avisa o dono e marca o contato como excluído para sempre. Um "oi" sozinho não é pessoal.
 - Excluído (campo excluido da conversa): o assistente nunca responde. Dá para desfazer no painel.
+- Lista "nunca atender" (ficha da clínica, campo nunca_atender): números que a clínica cadastra antes,
+  em Configurações ou no passo opcional da ativação (família, amigos, pacientes antigos).
 """
 import asyncio
 import re
@@ -44,6 +46,27 @@ def dono_recente(info: dict) -> bool:
 def excluir(slug: str, tel: str, motivo: str):
     CL.R.hset(CL.K(slug, "conv", tel), mapping={"excluido": "1", "excluido_motivo": motivo[:200],
                                                  "excluido_em": CL.agora().isoformat(timespec="seconds")})
+
+
+def lista_nunca(conf: dict) -> set:
+    """Números que a clínica cadastrou para o assistente nunca atender (um por linha, com ou sem nome)."""
+    out = set()
+    for linha in (conf.get("nunca_atender") or "").splitlines():
+        t = CL.tel_br(linha)
+        if t:
+            out.update(CL.variantes_tel(t))
+    return out
+
+
+def adicionar_nunca(slug: str, texto: str) -> int:
+    """Junta à lista os números que aparecem no texto (um por linha). Devolve quantos números novos."""
+    conf = CL.obter_conf(slug)
+    antes = lista_nunca(conf)
+    novas = [l.strip() for l in (texto or "").splitlines() if CL.tel_br(l) and CL.tel_br(l) not in antes]
+    if novas:
+        conf["nunca_atender"] = "\n".join(x for x in [(conf.get("nunca_atender") or "").strip()] + novas if x)
+        CL.salvar_conf(slug, conf)
+    return len(novas)
 
 
 def incluir(slug: str, tel: str):
@@ -85,6 +108,8 @@ async def pode_assumir(c: dict, tel: str) -> bool:
     slug = c["slug"]
     info = CL.conv(slug, tel)
     if info.get("excluido"):
+        return False
+    if CL.tel_br(tel) in lista_nunca(CL.obter_conf(slug)):
         return False
     if "dono_checado" not in info:
         CL.R.hset(CL.K(slug, "conv", tel), "dono_checado", "1")

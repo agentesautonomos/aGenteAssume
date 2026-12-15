@@ -38,13 +38,23 @@ CAMPOS = {
     "ficticio": ("Negócio fictício da demonstração", "Clínica AGA"),
     "frase_resultado": ("Frase do resultado da semana ({n} vira o número)", "E {n} pacientes novos já estão na sua agenda."),
     "frase_proximo": ("Próximo passo do nicho", "consulta marcada"),
-    "frase_fechamento": ("Frase de fechamento", "A gente assume. Você só ganha."),
+    "frase_fechamento": ("Fechamento do nicho", "E já deixa a consulta marcada."),
 }
-TEXTOS = ("parte2", "parte3", "perguntas_ativacao", "biblioteca")
+TEXTOS = ("parte2", "parte3", "perguntas_ativacao", "biblioteca", "isca", "perguntas_extras", "resposta_isca")
+ASSINATURA = "A gente assume. Você só ganha."   # assinatura da marca (Parte 1): fecha o resumo semanal e a venda
+
+# Textos da prospecção (Parte 2) que mudam por nicho. Sem eles, o nicho usa os de dentistas.
+PROSPECCAO_DENTISTAS = {
+    "isca": "Oi, boa tarde! Vocês fazem clareamento dental? Queria saber quanto custa e se tem vaga essa semana",
+    "perguntas_extras": "Dói fazer o clareamento?\nVocês aceitam cartão parcelado?\nPrecisa fazer limpeza antes?",
+    "resposta_isca": ("Oi, boa tarde! Fazemos sim, o clareamento dental é um dos nossos procedimentos mais procurados.\n\n"
+                      "Pra eu te orientar direitinho, você já fez algum clareamento antes ou seria a primeira vez?"),
+}
 
 PADRAO_DENTISTAS = {"id": NICHO_PADRAO, "nome": "dentistas", "cliente": "paciente", "ficticio": "Clínica AGA",
                     "frase_resultado": "E {n} pacientes novos já estão na sua agenda.",
-                    "frase_proximo": "consulta marcada", "frase_fechamento": "A gente assume. Você só ganha."}
+                    "frase_proximo": "consulta marcada", "frase_fechamento": "E já deixa a consulta marcada.",
+                    **PROSPECCAO_DENTISTAS}
 
 
 def nicho_id(txt: str) -> str:
@@ -70,7 +80,23 @@ def obter_nicho(nid: str) -> dict | None:
         return None
     if not (n.get("parte2") or "").strip():
         n["parte2"] = R.get(f"{ARQUIVO_PREFIX}nicho_{nid}") or ""   # script de prospeccao que ja existia
+    if nid == NICHO_PADRAO:
+        if n.get("frase_fechamento") == ASSINATURA:                 # campo antigo guardava a assinatura da marca
+            n["frase_fechamento"] = PADRAO_DENTISTAS["frase_fechamento"]
+        for k, v in PROSPECCAO_DENTISTAS.items():                   # nicho salvo antes destes campos
+            if k not in n:
+                n[k] = v
     return n
+
+
+def textos_prospeccao(nid: str | None) -> dict:
+    """isca, perguntas_extras (lista), resposta_isca, cliente, ficticio e nome do nicho; o que faltar vem de dentistas."""
+    n = obter_nicho(nid or NICHO_PADRAO) or {}
+    t = {k: (n.get(k) or "").strip() or v for k, v in PROSPECCAO_DENTISTAS.items()}
+    t["perguntas_extras"] = [x.strip(" -•\t") for x in t["perguntas_extras"].splitlines() if x.strip(" -•\t")]
+    for k in ("cliente", "ficticio", "nome"):
+        t[k] = (n.get(k) or "").strip() or PADRAO_DENTISTAS[k]
+    return t
 
 
 def salvar_nicho(n: dict):

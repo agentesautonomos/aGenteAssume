@@ -436,6 +436,8 @@ CONTATO_PEND_PREFIX = "contato_pendente:"
 DEMORA_PREFIX       = "demora:"
 LEAD_INFO_PREFIX    = "lead_info:"
 OI_TEXTO_PADRAO     = "Oi, boa tarde! Vocês fazem clareamento dental? Queria saber quanto custa e se tem vaga essa semana"
+# Por nicho: isca, perguntas extras e primeira resposta vem do cadastro em /admin/nichos (nichos.textos_prospeccao).
+# As constantes de dentistas ficam como referencia (iguais a nichos.PROSPECCAO_DENTISTAS).
 DEMORA_LIMITE_MIN   = float(os.environ.get("DEMORA_LIMITE_MIN", "5"))
 
 
@@ -449,8 +451,35 @@ def agora_brasilia() -> datetime:
         return datetime.now(timezone(timedelta(hours=-3)))
 
 
-def obter_oi_texto() -> str:
-    return OI_TEXTO_PADRAO   # texto da Parte 2; muda no codigo
+def obter_oi_texto(nid: str | None = None) -> str:
+    import nichos as NI
+    return NI.textos_prospeccao(nid)["isca"]
+
+
+def nicho_do_lead(lead: dict) -> str:
+    """Id do nicho cadastrado que bate com o nicho digitado na importacao (sem IA). Sem acerto: dentistas."""
+    import nichos as NI
+    def palavras(t):
+        return {w.rstrip("s") for w in re.sub(r"[^a-z0-9]+", " ", _sem_acento(t or "")).split() if len(w) >= 4}
+    alvo = palavras(lead.get("nicho_texto"))
+    if alvo:
+        for nome in listar_nichos_disponiveis():
+            nid = nome[len(NICHO_ARQUIVO_PREFIX):]
+            if alvo & (palavras(nid) | palavras((NI.obter_nicho(nid) or {}).get("nome"))):
+                return nid
+    return NI.NICHO_PADRAO
+
+
+def _tp(fl: dict | None) -> dict:
+    import nichos as NI
+    return NI.textos_prospeccao((fl or {}).get("nicho"))
+
+
+def _no_nicho(txt: str, t: dict) -> str:
+    """Textos fixos da Parte 2 falam de paciente e Clinica AGA: troca pelo cliente e pelo negocio ficticio do nicho."""
+    if t["ficticio"] != "Clínica AGA":
+        txt = txt.replace("outra clínica", "outro lugar")
+    return txt.replace("Clínica AGA", t["ficticio"]).replace("paciente", t["cliente"])
 
 
 def normalizar_telefone(valor) -> str | None:
@@ -726,7 +755,7 @@ def lead_detalhes_html(lead: dict) -> str:
 
 def montar_oi_texto(lead: dict) -> str:
     """Troca {nome} pelo nome do lead (ou tira o marcador se nao houver nome)."""
-    texto = obter_oi_texto()
+    texto = obter_oi_texto(nicho_do_lead(lead))
     nome = (lead.get("nome") or "").strip()
     texto = texto.replace("{nome}", nome)
     texto = re.sub(r"[ \t]{2,}", " ", texto)
@@ -918,41 +947,44 @@ def quando_texto(iso_br: str) -> str:
     return f"{'No' if dt.weekday() >= 5 else 'Na'} {dias[dt.weekday()]} às {hora}"
 
 
-def msgs_ramo_lento(seg) -> list:
-    return [
+def msgs_ramo_lento(seg, fl: dict | None = None) -> list:
+    t = _tp(fl)
+    return [_no_nicho(x, t) for x in [
         "Preciso te contar: essa pergunta fui eu que mandei, no lugar de um paciente.\n\n"
         f"Foram {fmt_duracao(seg)} esperando a sua resposta.",
         "E eu sei por quê: quem responde o WhatsApp está sempre no meio de outra coisa.\n\n"
         "Não dá pra largar, mas também não dá pra viver refém dele.\n\n"
         "Olha como esse paciente teria sido atendido:",
-        _saudar(RESPOSTA_ISCA),
+        _saudar(t["resposta_isca"]),
         FECHO_DEMO,
-    ]
+    ]]
 
 
-def msgs_ramo_rapido(tempos: list) -> list:
+def msgs_ramo_rapido(tempos: list, fl: dict | None = None) -> list:
     media = sum(tempos) / max(len(tempos), 1)
-    return [
+    t = _tp(fl)
+    return [_no_nicho(x, t) for x in [
         "Preciso te contar: essas perguntas fui eu que mandei, no lugar de um paciente.\n\n"
         f"E você mandou muito bem: resposta em {fmt_duracao(media)}, tudo certinho. Ou seja, o difícil você já tem.",
         "Mas isso tem um preço: você responde rápido porque está sempre de olho no celular.\n\n"
         "Nunca dá pra largar de verdade. E à noite e no fim de semana, ou você responde, ou fica com aquilo na cabeça.\n\n"
         "Não precisa ser assim. Olha como ele poderia ter sido atendido a qualquer momento, "
         "mesmo às 23h de um domingo qualquer:",
-        _saudar(RESPOSTA_ISCA),
+        _saudar(t["resposta_isca"]),
         FECHO_DEMO,
-    ]
+    ]]
 
 
 def msgs_toque(fl: dict) -> list:
-    return [
+    t = _tp(fl)
+    return [_no_nicho(x, t) for x in [
         f"{quando_texto(fl.get('enviado_br', ''))} mandei uma pergunta aqui, no lugar de um paciente, e ela ficou sem resposta.",
         "Imagino que você estava no meio do trabalho, e é isso mesmo: não dá pra viver no celular respondendo dúvida no WhatsApp.\n\n"
         "Mas esse paciente provavelmente já procurou outra clínica neste tempo.\n\n"
         "E não precisava ser assim. Olha como ele teria sido atendido:",
-        _saudar(RESPOSTA_ISCA),
+        _saudar(t["resposta_isca"]),
         FECHO_DEMO,
-    ]
+    ]]
 
 
 def _virar_usuario(telefone: str):
@@ -971,7 +1003,7 @@ def fluxo_resposta(telefone: str, texto: str, chegada: datetime):
 
     if fase == "toque24":                      # voltou depois do toque de 24h
         _virar_usuario(telefone)
-        salvar_mensagem(telefone, "user", fl.get("isca_texto") or OI_TEXTO_PADRAO)
+        salvar_mensagem(telefone, "user", fl.get("isca_texto") or obter_oi_texto(fl.get("nicho")))
         salvar_mensagem(telefone, "assistant", "\n\n".join(msgs_toque(fl)))
         fl["fase"] = "demo"
         salvar_flow(chave, fl)
@@ -994,16 +1026,16 @@ def fluxo_resposta(telefone: str, texto: str, chegada: datetime):
 
     tempos = fl["tempos"]
     if seg > FLUXO_LIMITE_SEG:
-        msgs = msgs_ramo_lento(max(tempos))
-    elif len(tempos) <= len(PERGUNTAS_EXTRAS):
-        msgs = [PERGUNTAS_EXTRAS[len(tempos) - 1]]
+        msgs = msgs_ramo_lento(max(tempos), fl)
+    elif len(tempos) <= len(extras := _tp(fl)["perguntas_extras"]):
+        msgs = [extras[len(tempos) - 1]]
         fl["fase"] = "extras"
         fl["ultimo_envio"] = agora.isoformat()
         salvar_flow(chave, fl)
         salvar_mensagem(telefone, "assistant", msgs[0])
         return msgs
     else:
-        msgs = msgs_ramo_rapido(tempos)
+        msgs = msgs_ramo_rapido(tempos, fl)
 
     fl["fase"] = "demo"
     fl["trocas"] = 0
@@ -2818,7 +2850,7 @@ async def leads_oi(tel: str, admin: str = Depends(verificar_admin)):
     mudar_status(lead["telefone"], "enviado")
     salvar_flow(f"{FLOW_PREFIX}{lead['telefone']}", {
         "fase": "isca", "enviado_em": lead["enviado_em"], "enviado_br": agora_brasilia().isoformat(),
-        "isca_texto": texto_isca, "tempos": [], "trocas": 0})
+        "isca_texto": texto_isca, "tempos": [], "trocas": 0, "nicho": nicho_do_lead(lead)})
     aviso = "" if horario_comercial() else " (atencao: fora do horario comercial)"
     return _redir_leads(f"Isca enviada para {lead.get('nome') or lead['telefone']}{aviso}")
 
@@ -3302,7 +3334,9 @@ def msg_d7(telefone: str) -> str:
     cidade = obter_lead_info(telefone).get("cidade", "")
     z = media_resposta_cidade(cidade)
     if z:
-        return (f"Último toque: nas conversas com dentistas de {cidade}, a primeira resposta levou em média {z} minutos.\n\n"
+        _, fl = obter_flow(telefone)
+        quem = _tp(fl)["nome"]
+        return (f"Último toque: nas conversas com {quem} de {cidade}, a primeira resposta levou em média {z} minutos.\n\n"
                 + NUTRICAO_D7_FIM)
     return "Último toque. " + NUTRICAO_D7_FIM
 

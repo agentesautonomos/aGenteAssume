@@ -40,6 +40,12 @@ _SIM = re.compile(r"^(sim|s|isso|isso mesmo|certo|correto|ok|okay|pode|pode ser|
                   r"perfeito|isso ai|ta|beleza|positivo)[.! ]*$")
 
 
+PERGUNTA_NUNCA = ("Última, e é opcional: tem algum número que eu nunca devo atender? Família, amigos, pacientes antigos. "
+                  "Me manda a lista, um por linha. Se não tiver, responde NÃO.")
+FIM_ATIVACAO = ("Pronto, anotei tudo. A partir de agora a gente assume o WhatsApp da clínica. "
+                "Se algo mudar, é só me mandar aqui, por exemplo: \"a consulta agora é R$ 180\".")
+
+
 def _norm(t: str) -> str:
     t = unicodedata.normalize("NFKD", t or "").encode("ascii", "ignore").decode().lower().strip()
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]+", " ", t)).strip()
@@ -141,16 +147,22 @@ async def responder_ativacao(c: dict, texto: str):
     slug = c["slug"]
     e = estado(slug)
     etapa = int(e.get("etapa") or 0)
+    dono = CL.tel_br(c["recepcao_tel"])
+    if etapa == len(TEMAS) + 1:                       # passo opcional: números que o assistente nunca atende
+        import contatos as CT
+        n = 0 if re.match(r"^(nao|não|n|nenhum|nenhuma|ninguem|ninguém)\b", texto.strip().lower()) else CT.adicionar_nunca(slug, texto)
+        CL.R.hset(_chave(slug), mapping={"fim": CL.agora().isoformat(timespec="seconds")})
+        anotado = f"Anotei {n} número{'s' if n != 1 else ''}: com eles eu não falo. " if n else ""
+        await CL.enviar(c, dono, anotado + FIM_ATIVACAO)
+        return
     if not 1 <= etapa <= len(TEMAS):
         return
     campo = TEMAS[etapa - 1][0]
     sug = e.get("sugestao") or ""
     _guardar(c, campo, sug if (sug and eh_sim(texto)) else texto)
-    dono = CL.tel_br(c["recepcao_tel"])
     if etapa == len(TEMAS):
-        CL.R.hset(_chave(slug), mapping={"fim": CL.agora().isoformat(timespec="seconds"), "etapa": etapa})
-        await CL.enviar(c, dono, "Pronto, anotei tudo. A partir de agora a gente assume o WhatsApp da clínica. "
-                                 "Se algo mudar, é só me mandar aqui, por exemplo: \"a consulta agora é R$ 180\".")
+        CL.R.hset(_chave(slug), mapping={"etapa": etapa + 1, "sugestao": ""})
+        await CL.enviar(c, dono, PERGUNTA_NUNCA)
         return
     txt, sug = texto_pergunta(c, etapa + 1)
     CL.R.hset(_chave(slug), mapping={"etapa": etapa + 1, "sugestao": sug})

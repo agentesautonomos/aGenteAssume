@@ -45,6 +45,11 @@ def test_ativacao_faz_as_7_perguntas_e_preenche_a_ficha(clinica):
             assert "Do que a gente conhece do seu negócio: Rua das Flores" in env[-1][1]
             assert "Google" not in env[-1][1]
         rodar(DONO.responder_ativacao(c, r))
+    assert "nunca devo atender" in env[-1][1] and DONO.em_ativacao(SLUG)     # passo opcional
+    rodar(DONO.responder_ativacao(c, "Mãe 51 98888-7777\nJoão (51) 97777-6666"))
+    assert "Anotei 2 números" in env[-1][1]
+    import contatos as CT
+    assert "5551988887777" in CT.lista_nunca(CL.obter_conf(SLUG))
     f = CL.obter_conf(SLUG)
     assert f["endereco"] == "Rua das Flores, 100, São Paulo"   # confirmou a sugestao
     assert f["funcionamento"] == "Seg a sex 8h às 18h"
@@ -114,3 +119,13 @@ def test_webhook_manda_resposta_da_ativacao_para_o_dono_e_nao_para_a_conversa(cl
     corpo = {"type": "ReceivedCallback", "phone": "5551988887777", "text": {"message": "oi"}}
     cli.post(f"/webhook/clinica/{SLUG}/k", json=corpo)
     assert chamou == ["5551988887777"]
+
+
+def test_passo_opcional_aceita_nao(clinica):
+    c, env = clinica
+    rodar(DONO.iniciar(c))
+    for r in ["Eu mesmo", "sim", "8h às 18h", "R$ 150", "Particular", "Pix", "Direto"]:
+        rodar(DONO.responder_ativacao(c, r))
+    rodar(DONO.responder_ativacao(c, "Não"))
+    assert env[-1][1].startswith("Pronto") and not DONO.em_ativacao(SLUG)
+    assert not (CL.obter_conf(SLUG).get("nunca_atender") or "")

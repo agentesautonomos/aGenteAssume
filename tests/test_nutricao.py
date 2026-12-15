@@ -89,3 +89,27 @@ def test_conversao_so_quando_o_bot_marca(m):
     assert m.pitch_final_se_acabou(TEL, "Ótimo, qual o horário?") == ""
     assert m.pitch_final_se_acabou(TEL, "Essa foi a Clínica AGA atendendo. [CONVERSAO]").startswith("É isso que seu paciente")
     assert m.pitch_final_se_acabou(TEL, "[CONVERSAO]") == ""            # uma vez so
+
+
+def test_isca_e_textos_vem_do_nicho_do_lead(m, monkeypatch):
+    import nichos as NI
+    monkeypatch.setattr(NI, "R", m.r)
+    NI.salvar_nicho({"id": "oficinas", "nome": "oficinas", "cliente": "cliente", "ficticio": "AGA Auto Center",
+                     "parte2": "Roteiro das oficinas", "isca": "Oi, boa tarde! Vocês alinham e balanceiam? Quanto sai?",
+                     "perguntas_extras": "Demora quanto?\nAceita Pix?", "resposta_isca": "Oi, boa tarde! Fazemos sim."})
+    lead = dict(__import__("test_funil").LEAD, nicho="oficina mecânica", telefone="11 99835-1187")
+    _importar(m, lead)
+    monkeypatch.setattr(m, "horario_comercial", lambda: True)
+    _isca(m)
+    fl = _fl(m)
+    assert fl["nicho"] == "oficinas" and "alinham" in fl["isca_texto"]
+    _chega(m, "Fazemos sim")                                   # rapido -> primeira pergunta extra do nicho
+    assert m.enviados[-1][1] == "Demora quanto?"
+    msgs = m.msgs_ramo_lento(900, _fl(m))
+    assert "Fazemos sim." in msgs[2] and "paciente" not in " ".join(msgs) and "AGA Auto Center" in msgs[3]
+
+
+def test_lead_sem_nicho_cadastrado_fica_com_dentistas(m):
+    assert m.nicho_do_lead({"nicho_texto": "advogado"}) == "dentistas"
+    assert "clareamento" in m.obter_oi_texto(None)
+    assert "Clínica AGA" in m.msgs_toque({})[3]

@@ -2839,7 +2839,7 @@ def painel_agenda(d: str = "", v: str = "dia", prof: str = "", sim: int = 0, msg
                    '<form method="post" action="/painel/agenda/simulacao/apagar" style="margin-top:8px">'
                    '<button class="btn sec peq">Apagar reservas de simulação</button></form></div>')
     import painel_google as PG
-    corpo = f"{aviso}{controles}{miolo}{sim_ctl}{bloquear}{html_ag_pedidos_link(slug)}{PG.card(slug, todos)}"
+    corpo = f"{aviso}{PG.card(slug, todos)}{controles}{miolo}{sim_ctl}{bloquear}{html_ag_pedidos_link(slug)}"
     return html_resp(pagina("Agenda", corpo, s, "agenda", AG_CSS + '<meta http-equiv="refresh" content="120">'))
 
 
@@ -3347,6 +3347,11 @@ def painel_config(salvo: str = "", logo: str = "", s: dict = Depends(exigir_logi
       <p style="font-size:13px;color:var(--txt2);margin-top:8px">Por padrão o assistente já passa para a equipe quando o paciente pede uma pessoa,
       em urgência ou dor forte, reclamação, remarcação ou cancelamento em cima da hora, ou pergunta que não está aqui.</p>
     </div>
+    <div class="card"><h2>Quem o assistente nunca atende</h2>
+      <p style="font-size:13px;color:var(--txt2)">Família, amigos, pacientes antigos: o assistente não responde a esses números,
+      e a conversa continua com você, como sempre. Um número por linha, pode ter o nome junto.</p>
+      {campo('nunca_atender', 'Números', 'Mãe (51) 99999-8888', True)}
+    </div>
     <div class="linha" style="margin-bottom:16px"><button class="btn">Salvar</button>
       <a href="/painel/experimentar" style="font-size:14px">Ver como ele responde</a></div>
     </form>
@@ -3363,7 +3368,7 @@ async def painel_config_post(request: Request, s: dict = Depends(exigir_login)):
     f = await request.form()
     conf = obter_conf(slug)
     for ch in ("nome_assistente", "endereco", "funcionamento", "pagamento", "convenios", "encaminhar_quando", "extra",
-               "primeiro_preco", "condicao", "proximo_passo", "encaixe_regra"):
+               "primeiro_preco", "condicao", "proximo_passo", "encaixe_regra", "nunca_atender"):
         conf[ch] = str(f.get(ch, "")).strip()[:4000]
     conf["emoji"] = "1" if f.get("emoji") else ""
     conf["atende_feriados"] = "1" if f.get("atende_feriados") else ""
@@ -3383,7 +3388,8 @@ def html_card_ativacao(c: dict) -> str:
     if e.get("fim"):
         st = f"Feita {ha_quanto(e['fim'])}."
     elif e.get("etapa"):
-        st = f"Em andamento: pergunta {e['etapa']} de 7."
+        st = (f"Em andamento: pergunta {e['etapa']} de 7." if int(e["etapa"]) <= 7
+              else "Em andamento: falta a pergunta opcional dos números que o assistente nunca atende.")
     else:
         st = "Ainda não feita."
     sem_tel = "" if so_digitos(c.get("recepcao_tel", "")) else " Falta o WhatsApp da recepção."
@@ -3986,7 +3992,28 @@ async def enviar_email(para: str, assunto: str, texto: str) -> bool:
     return await asyncio.to_thread(_enviar_email_sync, para, assunto, texto)
 
 
+TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
+
+
+async def enviar_telegram(texto: str) -> bool:
+    """Aviso no Telegram da equipe (não depende do nosso WhatsApp). Sem as variáveis, não faz nada."""
+    if not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID):
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=10) as http:
+            r = await http.post(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
+                                json={"chat_id": TELEGRAM_CHAT_ID, "text": texto[:4000]})
+        if r.status_code >= 300:
+            print(f"TELEGRAM {r.status_code}: {r.text[:200]}")
+        return r.status_code < 300
+    except Exception as e:
+        print(f"TELEGRAM erro: {type(e).__name__}: {e}")
+        return False
+
+
 async def avisar_equipe_aga(texto: str, assunto: str = "Aviso da plataforma"):
+    await enviar_telegram(f"{assunto}\n\n{texto}" if assunto and assunto not in texto else texto)
     if AVISO_EMAIL:
         await enviar_email(AVISO_EMAIL, assunto, texto)
     if AVISO_WHATSAPP:
