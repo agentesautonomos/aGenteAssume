@@ -55,13 +55,26 @@ def modelos_do_nicho(nicho: dict) -> list:
     return out
 
 
+# ---------- lacunas: [trechos entre colchetes] que a clínica precisa completar ----------
+_LACUNA = re.compile(r"\[[^\]]+\]")
+
+
+def tem_lacuna(txt: str) -> bool:
+    return bool(_LACUNA.search(txt or ""))
+
+
+AVISO_LACUNA = "Complete ou troque o que está entre [colchetes] antes de salvar."
+
+
 # ---------- respostas aprovadas da clinica ----------
 def aprovadas(slug: str) -> list:
     itens = [json.loads(v) for v in CL.R.hvals(CL.K(slug, "respostas"))]
     return sorted(itens, key=lambda x: x.get("aprovado_em", ""))
 
 
-def aprovar(slug: str, pergunta: str, resposta: str, por: str, origem: str, rid: str = "") -> dict:
+def aprovar(slug: str, pergunta: str, resposta: str, por: str, origem: str, rid: str = "") -> dict | None:
+    if tem_lacuna(resposta):          # nunca guarda "R$ [valor]": o paciente receberia o colchete
+        return None
     rid = rid or secrets.token_hex(4)
     it = {"id": rid, "pergunta": pergunta.strip()[:500], "resposta": resposta.strip()[:2000], "origem": origem,
           "aprovado_em": CL.agora().isoformat(timespec="seconds"), "aprovado_por": por}
@@ -117,6 +130,9 @@ async def registrar_duvida(c: dict, tel: str, nome: str, pergunta: str):
 
 def _texto_duvida(d: dict) -> str:
     quem = d.get("nome") or CL.fmt_tel(d["tel"])
+    if d.get("sugestao") and tem_lacuna(d["sugestao"]):
+        return (f"Dúvida na conversa com {quem}: {d['pergunta']}\n\nSugestão de resposta: {d['sugestao']}\n\n"
+                "Me manda a resposta completa, trocando o que está entre colchetes pelo que vale na sua clínica.")
     if d.get("sugestao"):
         return (f"Dúvida na conversa com {quem}: {d['pergunta']}\n\nSugestão de resposta: {d['sugestao']}\n\n"
                 "Responda SIM para eu usar essa, ou me mande a resposta certa.")
@@ -170,10 +186,15 @@ async def responder_duvida(c: dict, texto: str) -> bool:
     v = CL.R.hget(CL.K(slug, "duvidas"), did) if did else None
     if not v or not json.loads(v).get("enviada"):
         return False
-    CL.R.lpop(CL.K(slug, "duvidas_fila"))
     d = json.loads(v)
     from dono import eh_sim
-    resposta = d["sugestao"] if (d.get("sugestao") and eh_sim(texto)) else texto.strip()
+    lacuna = tem_lacuna(d.get("sugestao") or "")
+    if (lacuna and eh_sim(texto)) or tem_lacuna(texto):
+        await CL.enviar(c, tel_responsavel(c), "Preciso da resposta completa: troque o que está entre colchetes "
+                                               "pelo que vale na sua clínica e me manda de novo.")
+        return True
+    CL.R.lpop(CL.K(slug, "duvidas_fila"))
+    resposta = d["sugestao"] if (d.get("sugestao") and not lacuna and eh_sim(texto)) else texto.strip()
     msg = await asyncio.to_thread(_texto_para_paciente, c, d, resposta)
     CL.registrar_msg(slug, d["tel"], "assistente", msg)
     await CL.enviar(c, d["tel"], msg)
@@ -236,6 +257,11 @@ def painel_respostas(editar: str = "", msg: str = "", s: dict = Depends(CL.exigi
         if editar == m["id"]:
             linhas_mod += f'<div class="item" style="display:block">{_form_resposta("/painel/respostas/nova", m["pergunta"], m["resposta"], "Adotar editada", "<input type=hidden name=origem value=nicho>")}</div>'
             continue
+        if tem_lacuna(m["resposta"]):         # tem [colchete] para a clinica completar: so editando
+            linhas_mod += (f'<div class="item"><div class="q"><b>{CL.esc(m["pergunta"])}</b><small>{CL.esc(m["resposta"])}</small>'
+                           f'<small style="font-size:12px">Complete o que está entre colchetes.</small></div>'
+                           f'<a class="btn peq" href="/painel/respostas?editar={CL.esc(m["id"])}">Completar</a></div>')
+            continue
         linhas_mod += (f'<div class="item"><div class="q"><b>{CL.esc(m["pergunta"])}</b><small>{CL.esc(m["resposta"])}</small></div>'
                        f'<form class="in" method="post" action="/painel/respostas/adotar/{CL.esc(m["id"])}">'
                        f'<button class="btn peq">Adotar</button></form> '
@@ -261,6 +287,8 @@ def _quem(s: dict) -> str:
 @router.post("/painel/respostas/nova")
 def painel_resposta_nova(pergunta: str = Form(""), resposta: str = Form(""), origem: str = Form("painel"),
                          s: dict = Depends(CL.exigir_login)):
+    if tem_lacuna(resposta):
+        return RedirectResponse("/painel/respostas?msg=" + quote(AVISO_LACUNA), status_code=303)
     if pergunta.strip() and resposta.strip():
         aprovar(s["clinica"]["slug"], pergunta, resposta, _quem(s), "nicho" if origem == "nicho" else "painel")
     return RedirectResponse("/painel/respostas?msg=" + quote("Salvo. O assistente já usa na próxima mensagem."), status_code=303)
@@ -269,6 +297,8 @@ def painel_resposta_nova(pergunta: str = Form(""), resposta: str = Form(""), ori
 @router.post("/painel/respostas/adotar/{mid}")
 def painel_resposta_adotar(mid: str, s: dict = Depends(CL.exigir_login)):
     m = next((x for x in modelos_do_nicho(NI.nicho_da_clinica(s["clinica"])) if x["id"] == mid), None)
+    if m and tem_lacuna(m["resposta"]):
+        return RedirectResponse(f"/painel/respostas?editar={mid}&msg=" + quote(AVISO_LACUNA), status_code=303)
     if m:
         aprovar(s["clinica"]["slug"], m["pergunta"], m["resposta"], _quem(s), "nicho")
     return RedirectResponse("/painel/respostas", status_code=303)
