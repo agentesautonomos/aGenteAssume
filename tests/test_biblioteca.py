@@ -97,3 +97,36 @@ def test_resposta_do_assistente_com_duvida_avisa_o_responsavel(clinica, monkeypa
     assert env[0][0] == PAC and "[DUVIDA" not in env[0][1]
     assert env[1][0] == RESP and "tem estacionamento?" in env[1][1]
     assert CL.conv(SLUG, PAC)["estado"] == "assistente"                   # o atendimento segue
+
+
+def test_modelo_com_colchete_nao_vai_para_o_paciente(clinica, monkeypatch):
+    c, env = clinica
+    n = NI.obter_nicho("dentistas")
+    n["biblioteca"] = "Quanto custa uma limpeza? | A limpeza custa R$ [valor]. Dá pra fazer na mesma visita."
+    NI.salvar_nicho(n)
+    monkeypatch.setattr(CL, "_ia_aux", lambda pedido, *a, **k: {"item": 1} if "biblioteca" in pedido
+                        else {"mensagem": "Confirmei aqui: a limpeza custa R$ 220."})
+    rodar(BIB.registrar_duvida(c, PAC, "Maria", "quanto é a limpeza?"))
+    assert "colchetes" in env[-1][1] and "Responda SIM" not in env[-1][1]
+    assert rodar(DONO.mensagem_do_dono(c, "sim"))                  # SIM sozinho nao vale
+    assert env[-1][0] == RESP and "resposta completa" in env[-1][1]
+    assert not any(t == PAC for t, _ in env)
+    assert rodar(DONO.mensagem_do_dono(c, "A limpeza custa R$ 220."))
+    assert env[-2] == (PAC, "Confirmei aqui: a limpeza custa R$ 220.")
+    assert BIB.aprovar(SLUG, "x", "R$ [valor]", "eu", "painel") is None and not BIB.aprovadas(SLUG)
+
+
+def test_painel_pede_para_completar_o_colchete(clinica):
+    c, _ = clinica
+    n = NI.obter_nicho("dentistas")
+    n["biblioteca"] = "Quem atende? | [Nome e especialidade de quem atende.]\nPosso levar acompanhante? | Pode sim."
+    NI.salvar_nicho(n)
+    s = {"clinica": c, "usuario": {"email": "a@b"}}
+    html = BIB.painel_respostas(editar="", msg="", s=s).body.decode()
+    assert "Completar" in html and "Adotar" in html
+    r = BIB.painel_resposta_adotar("n1", s=s)
+    assert "editar=n1" in r.headers["location"] and not BIB.aprovadas(SLUG)
+    BIB.painel_resposta_nova(pergunta="Quem atende?", resposta="[Nome]", origem="nicho", s=s)
+    assert not BIB.aprovadas(SLUG)
+    BIB.painel_resposta_nova(pergunta="Quem atende?", resposta="A Dra. Ana.", origem="nicho", s=s)
+    assert BIB.aprovadas(SLUG)[0]["resposta"] == "A Dra. Ana."

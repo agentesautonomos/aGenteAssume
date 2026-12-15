@@ -30,11 +30,12 @@ TEMAS = [
     ("condicao", "A condição que todo cliente precisa saber antes de fechar",
      "Vocês atendem convênio? Se sim, quais?", False),
     ("pagamento", "Formas de pagamento", "Quais formas de pagamento vocês aceitam?", False),
-    ("proximo_passo", "Como o próximo passo acontece",
-     "Como o paciente marca: eu marco direto na agenda, ou anoto o pedido e vocês confirmam?", False),
+    ("encaixe_regra", "Quando pode encaixar paciente no mesmo dia",
+     "Paciente com dor pode ser encaixado no mesmo dia, se houver horário livre?", False),
 ]
 CAMPOS_FICHA = {t[0]: t[1] for t in TEMAS} | {"convenios": "Convênios aceitos", "emoji": "Usar emoji (sim ou não)",
-                                             "encaixe_regra": "Quando pode encaixar paciente no mesmo dia"}
+                                             "proximo_passo": "Como o paciente marca"}
+ENCAIXE_SIM = "Paciente com dor pode ser encaixado no mesmo dia, se houver horário livre."
 
 _SIM = re.compile(r"^(sim|s|isso|isso mesmo|certo|correto|ok|okay|pode|pode ser|confirmo|confirmado|exato|esta certo|ta certo|"
                   r"perfeito|isso ai|ta|beleza|positivo)[.! ]*$")
@@ -129,6 +130,11 @@ async def iniciar(c: dict) -> bool:
 def _guardar(c: dict, campo: str, valor: str):
     slug = c["slug"]
     conf = CL.obter_conf(slug)
+    if campo == "encaixe_regra":                       # 7a pergunta: "não" = sem encaixe; "sim" vira a regra por extenso
+        if re.match(r"^(nao|não|n)\b", valor.strip().lower()):
+            valor = ""
+        elif eh_sim(valor):
+            valor = ENCAIXE_SIM
     conf[campo] = valor.strip()[:2000]
     if campo == "condicao" and not conf.get("convenios") and not re.match(r"^(nao|não)\b", valor.strip().lower()):
         conf["convenios"] = valor.strip()[:2000]

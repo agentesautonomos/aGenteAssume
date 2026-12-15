@@ -53,7 +53,7 @@ def test_ativacao_faz_as_7_perguntas_e_preenche_a_ficha(clinica):
     f = CL.obter_conf(SLUG)
     assert f["endereco"] == "Rua das Flores, 100, São Paulo"   # confirmou a sugestao
     assert f["funcionamento"] == "Seg a sex 8h às 18h"
-    assert f["primeiro_preco"] == "Avaliação R$ 150" and f["proximo_passo"] == "Pode marcar direto"
+    assert f["primeiro_preco"] == "Avaliação R$ 150" and f["encaixe_regra"] == DONO.ENCAIXE_SIM
     assert DONO.estado(SLUG).get("fim") and not DONO.em_ativacao(SLUG)
     assert "Pronto" in env[-1][1]
 
@@ -127,5 +127,15 @@ def test_passo_opcional_aceita_nao(clinica):
     for r in ["Eu mesmo", "sim", "8h às 18h", "R$ 150", "Particular", "Pix", "Direto"]:
         rodar(DONO.responder_ativacao(c, r))
     rodar(DONO.responder_ativacao(c, "Não"))
-    assert env[-1][1].startswith("Pronto") and not DONO.em_ativacao(SLUG)
+    assert env[-1][1].startswith("Pronto")
+    assert CL.obter_conf(SLUG)["encaixe_regra"] == "Direto" and not DONO.em_ativacao(SLUG)
     assert not (CL.obter_conf(SLUG).get("nunca_atender") or "")
+
+
+def test_setima_pergunta_nao_e_sem_encaixe(clinica):
+    c, env = clinica
+    rodar(DONO.iniciar(c))
+    for r in ["Eu mesmo", "sim", "8h às 18h", "R$ 150", "Particular", "Pix", "Não, só com horário marcado"]:
+        rodar(DONO.responder_ativacao(c, r))
+    assert CL.obter_conf(SLUG)["encaixe_regra"] == ""
+    assert "encaixado" in DONO.TEMAS[6][2]
