@@ -1,0 +1,23 @@
+Tem acessibilidade? Elevador? | [O prédio tem elevador e acesso para cadeirante.]
+Posso levar acompanhante? | Pode sim.
+O que preciso levar na consulta? | Traga um documento com foto e, se for pelo convênio, a carteirinha. Se tiver raio-x recente, traga também.
+Vou atrasar uns 15 minutos. | Tudo bem, a gente te espera. A tolerância é de [15] minutos.
+Tem desconto à vista? | [No Pix à vista tem 5% de desconto nos tratamentos.]
+Vocês emitem nota fiscal ou recibo para reembolso? | [Emitimos sim, nota fiscal e recibo.]
+Quanto custa uma limpeza? | A limpeza custa R$ [valor]. Dá pra fazer na mesma visita da consulta.
+Quanto custa um clareamento? | O valor depende do tipo de clareamento indicado na consulta. O de consultório sai a partir de R$ [valor] e o caseiro, a partir de R$ [valor].
+Quanto custa um canal? | Depende do dente e do que for visto na consulta. A consulta custa R$ [valor] e você já sai com o orçamento.
+Quanto custa um implante? | O implante depende da avaliação feita na consulta e de um exame de imagem. Na consulta você já sai com o orçamento.
+Quanto custa aparelho? | A gente trabalha com [aparelho fixo metálico, estético e alinhador transparente]. O valor depende do caso e sai na consulta.
+Vocês fazem aparelho invisível? | [Fazemos sim, com alinhador transparente.]
+Vocês fazem lente de contato nos dentes? | [Fazemos sim.] Na consulta é visto se é indicado pra você, e você já sai com o orçamento.
+Vocês fazem prótese ou dentadura? | [Fazemos sim, fixa e removível.]
+Quanto custa tirar o siso? | Depende da posição do dente, que aparece no raio-x. Na consulta você já sai com o orçamento.
+Vocês fazem harmonização facial ou botox? | [Isso a gente não faz.]
+Vocês fazem raio-x aí mesmo? | [O raio-x pequeno, sim. A panorâmica é feita num laboratório parceiro, e a gente te passa o pedido.]
+Quem atende na clínica? | [Nome e especialidade de quem atende.]
+Vocês têm ortodontista? | [Temos sim.]
+Vocês atendem criança? | [Atendemos a partir de 3 anos.]
+Estou grávida, posso fazer tratamento? | Atendemos gestantes sim. Na consulta é visto o que pode ser feito agora e o que é melhor esperar. Quer marcar?
+Tenho muito medo de dentista. | É mais comum do que parece. Aqui tudo é explicado antes de ser feito, e no seu ritmo. Quer marcar uma consulta?
+Vocês fazem sedação? | [Sedação a gente não faz. O atendimento é com anestesia local, sempre no seu ritmo.]

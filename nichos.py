@@ -51,6 +51,21 @@ PROSPECCAO_DENTISTAS = {
                       "Pra eu te orientar direitinho, você já fez algum clareamento antes ou seria a primeira vez?"),
 }
 
+_PASTA_PADRAO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "nichos_padrao")
+
+
+def _arquivo_padrao(nome: str) -> str:
+    """Textos que o PO entregou para dentistas (pasta nichos_padrao). Valem enquanto o campo do admin estiver vazio."""
+    try:
+        with open(os.path.join(_PASTA_PADRAO, nome), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+TEXTOS_PO_DENTISTAS = {"perguntas_ativacao": _arquivo_padrao("dentistas-perguntas-ativacao.txt"),
+                       "biblioteca": _arquivo_padrao("dentistas-biblioteca.txt")}
+
 PADRAO_DENTISTAS = {"id": NICHO_PADRAO, "nome": "dentistas", "cliente": "paciente", "ficticio": "Clínica AGA",
                     "frase_resultado": "E {n} pacientes novos já estão na sua agenda.",
                     "frase_proximo": "consulta marcada", "frase_fechamento": "E já deixa a consulta marcada.",
@@ -85,6 +100,9 @@ def obter_nicho(nid: str) -> dict | None:
             n["frase_fechamento"] = PADRAO_DENTISTAS["frase_fechamento"]
         for k, v in PROSPECCAO_DENTISTAS.items():                   # nicho salvo antes destes campos
             if k not in n:
+                n[k] = v
+        for k, v in TEXTOS_PO_DENTISTAS.items():                    # arquivos do PO, se o admin ainda nao tem
+            if not (n.get(k) or "").strip():
                 n[k] = v
     return n
 
