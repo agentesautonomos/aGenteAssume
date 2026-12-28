@@ -1554,6 +1554,13 @@ def _confere_dias_de_atendimento(fala: str, conf: dict) -> list:
     return problemas
 
 
+_RE_EMOJI = re.compile("[ \\t]?[\U0001F000-\U0001FAFF\u2600-\u27BF][\uFE0F\u200D\U0001F3FB-\U0001F3FF]*")
+
+
+def sem_emoji(texto: str) -> str:
+    return _RE_EMOJI.sub("", texto)
+
+
 def revisar_resposta(texto: str, hoje=None, conf=None, hora=None, ja_marcadas=()) -> tuple:
     """Confere a resposta antes de mandar ao paciente.
     Corrige sozinho o que da para corrigir com certeza (dia da semana errado ao lado de uma data) e
@@ -1574,6 +1581,8 @@ def revisar_resposta(texto: str, hoje=None, conf=None, hora=None, ja_marcadas=()
         return certo + (m.group(2) or "") + m.group(3) + m.group(4) + "/" + m.group(5)
     texto = _RE_DIA_DATA.sub(corrige_dia, texto)
     texto = re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", r"*\1*", texto)        # negrito do WhatsApp e com um asterisco so
+    if conf is not None and not conf.get("emoji"):
+        texto = sem_emoji(texto)
     certa = saudacao_certa(agora().hour if hora is None else hora)   # cumprimenta pelo relogio, nao pelo paciente
     texto = _RE_SAUDACAO.sub(lambda m: certa[0].upper() + certa[1:] if m.group(1)[0].isupper() else certa, texto)
     for x in (conf or {}).get("profissionais", []):   # nome do cadastro -> nome de conversa ("Dra. Ana Souza" -> "Dra. Ana")

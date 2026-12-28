@@ -1424,6 +1424,8 @@ async def chamar_claude(telefone: str, mensagem_usuario: str) -> str:
     r.delete(f"{CONTATO_PEND_PREFIX}{telefone}")
 
     texto_bot = re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", r"*\1*", resposta.content[0].text)     # negrito do WhatsApp
+    from clinicas import sem_emoji
+    texto_bot = sem_emoji(texto_bot)       # Parte 1: sem emoji. O 😉 da conversao entra depois, pelo sistema
     partes = ([prefixo_demora] if prefixo_demora else []) + [texto_bot]
     pitch = pitch_final_se_acabou(telefone, texto_bot)
     _chave_fl, _fl = obter_flow(telefone)

@@ -239,3 +239,9 @@ def test_so_mostra_horario_de_quem_atende_o_caso(conf):
 def test_marca_de_encaminhar_escrita_errado_e_negrito(conf):
     assert CL.interpretar_resposta("Já aviso.\n[ENCAMINHER: urgência]")[1] == "urgência"
     assert CL.revisar_resposta("Tenho **quinta 26/11 às 9h**.", conf=conf)[0] == "Tenho *quinta 26/11 às 9h*."
+
+
+def test_emoji_so_quando_o_dono_liga(conf):
+    assert CL.revisar_resposta("Pronto! 🎯 Até lá ❤️", conf=conf)[0] == "Pronto! Até lá"
+    assert "🎯" in CL.revisar_resposta("Pronto! 🎯", conf={**conf, "emoji": True})[0]
+    assert CL.sem_emoji("1. Às 9h, R$ 89 é *isso*, coração") == "1. Às 9h, R$ 89 é *isso*, coração"
