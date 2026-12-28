@@ -23,21 +23,24 @@ def cli(monkeypatch):
     return main, TestClient(main.app, headers={"Authorization": "Basic " + base64.b64encode(b"adm:senha").decode()})
 
 
-def test_baixar_prompt_principal(cli):
+def test_baixar_prompt_antigo(cli):
     main, c = cli
-    main.salvar_prompt("Você é o assistente <a gente assume> & cia.")
+    main.r.set(main.PROMPT_KEY, "Você é o assistente <a gente assume> & cia.")
     r = c.get("/admin/prompt/baixar")
     assert r.status_code == 200
     assert r.text == "Você é o assistente <a gente assume> & cia."
-    assert "prompt_principal.txt" in r.headers["content-disposition"]
+    assert "prompt_antigo.txt" in r.headers["content-disposition"]
 
 
 def test_tela_do_prompt_escapa_o_texto(cli):
     main, c = cli
-    main.salvar_prompt("antes </textarea> depois")
+    main.r.set(main.PROMPT_KEY, "antes </textarea> depois")
     html = c.get("/admin/prompt").text
     assert "antes &lt;/textarea&gt; depois" in html
     assert "/admin/prompt/baixar" in html
+    assert "fora de uso" in html and "Salvar" not in html
+    assert c.post("/admin/prompt", data={"prompt": "novo"}).status_code == 405      # nao da mais para editar
+    assert main.prompt_antigo() == "antes </textarea> depois"
 
 
 def test_ver_e_baixar_arquivo_de_nicho(cli):

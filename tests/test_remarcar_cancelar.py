@@ -107,3 +107,52 @@ def test_disse_que_passa_para_a_recepcao_sem_a_linha():
 def test_revisao_pega_posso_remarcar():
     _, p = CL.revisar_resposta("Tenho às 9h na sexta. Posso remarcar para sexta 27/11 às 9h?")
     assert any("licença" in x for x in p)
+
+
+# ---------- o 9 extra: a equipe digita com ele, o WhatsApp muitas vezes entrega sem ----------
+import pytest    # noqa: E402
+
+
+@pytest.mark.parametrize("equipe,whatsapp", [("5551999998888", "555199998888"), ("555199998888", "5551999998888")])
+def test_acha_remarca_e_cancela_com_ou_sem_o_9(conf, equipe, whatsapp):
+    it = marcar(conf, tel=equipe)
+    ctx = ctx_de(conf, tel=whatsapp)
+    assert it["id"] in CL.executar_ferramenta("consultas_do_paciente", {}, ctx)
+    r = CL.executar_ferramenta("remarcar_consulta", {"consulta": it["id"], "profissional": "Dra. Ana Souza",
+                                                     "data": "2026-11-27", "hora": "09:00"}, ctx)
+    assert "Consulta remarcada" in r
+    assert "Consulta cancelada" in CL.executar_ferramenta("cancelar_consulta", {"consulta": it["id"]}, ctx)
+
+
+def test_o_9_nao_mistura_pessoas_diferentes(conf):
+    marcar(conf, tel="5551999998888")
+    for outro in ("555199998889", "555399998888", "555132998888"):
+        assert "Nenhuma consulta" in CL.executar_ferramenta("consultas_do_paciente", {}, ctx_de(conf, tel=outro))
+    assert AG.tel_unico("555132221234") == "555132221234"       # telefone fixo nao ganha 9
+
+
+# ---------- horario livre negado ----------
+def test_sugestao_diz_que_os_outros_horarios_tambem_estao_livres(conf, ferramenta):
+    r = ferramenta("ver_horarios_livres", profissional="Dra. Ana Souza", data_inicial="2026-11-27", dias=1)
+    assert "09:00" in r and "todos os horários das listas acima estão livres" in r
+
+
+def test_negar_horario_sem_olhar_a_agenda_vira_problema(conf):
+    nega = "Na sexta 27/11 só tenho 8h ou 11h30 com a Dra. Ana. Qual prefere?"
+    assert CL.negou_sem_consultar("Às 9h", nega, [], conf)
+    assert CL.negou_sem_consultar("Às 9h", nega, ["consultas_do_paciente({}) -> - código x"], conf)
+    assert CL.negou_sem_consultar("pode ser 9h?", "Esse horário já está ocupado.", [], conf)
+    assert not CL.negou_sem_consultar("Às 9h", nega, ['ver_horarios_livres({}) -> 08:00, 11:30'], conf)
+    assert not CL.negou_sem_consultar("Às 9h", "Combinado, 9h. Qual é o seu nome completo?", [], conf)
+    assert not CL.negou_sem_consultar("Sexta de manhã", nega, [], conf)
+    assert not CL.negou_sem_consultar("Às 9h", "Vou passar para a equipe. [ENCAMINHAR: urgência]", [], conf)
+
+
+@pytest.mark.parametrize("frase", ["Já marco para você com a Dra. Ana?", "Quer cancelar mesmo?", "Tem certeza que quer cancelar?"])
+def test_pedir_confirmacao_e_apontado(conf, frase):
+    assert any("licença" in p for p in CL.revisar_resposta(frase, conf=conf)[1])
+
+
+def test_avisar_que_marcou_nao_e_pedir_confirmacao(conf):
+    for frase in ("Já marquei para você. Até sexta!", "Sua consulta foi cancelada. Quer marcar outro dia?"):
+        assert not any("licença" in p for p in CL.revisar_resposta(frase, conf=conf)[1])

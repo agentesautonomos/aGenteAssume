@@ -1,0 +1,90 @@
+"""Numero de vendas: responde com as Partes 1, 2 e 3 do Francisco e as instrucoes do sistema, sem o prompt antigo."""
+import importlib
+from types import SimpleNamespace
+
+import fakeredis
+import pytest
+import redis
+
+import nichos as NI
+
+TEL = "555199268735"
+
+
+@pytest.fixture
+def m(monkeypatch):
+    falso = fakeredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(redis, "from_url", lambda *a, **k: falso)
+    monkeypatch.setattr(NI, "R", falso)
+    monkeypatch.setenv("APP_URL", "https://app.exemplo")
+    import main
+    main = importlib.reload(main)
+    main.pedidos = []
+
+    def criar(**k):
+        main.pedidos.append(k)
+        return SimpleNamespace(content=[SimpleNamespace(text="NENHUM")],
+                               usage=SimpleNamespace(input_tokens=1, output_tokens=1))
+    monkeypatch.setattr(main, "client", SimpleNamespace(messages=SimpleNamespace(create=criar)))
+    falso.set(main.PROMPT_KEY, "PROMPT ANTIGO AgenteLab ETAPA 5: peça nome completo e melhor horário")
+    NI.salvar_parte1("TOM GERAL da {negócio}")
+    n = NI.obter_nicho("dentistas")
+    n.update(parte2="FLUXO DENTISTAS", parte3="MANUAL da {negócio}. Modo demonstração")
+    NI.salvar_nicho(n)
+    return main
+
+
+def _system(m, texto="Oi"):
+    import asyncio
+    asyncio.run(m.chamar_claude(TEL, texto))
+    return m.pedidos[-1]["system"]
+
+
+def test_prompt_antigo_nao_entra_mais(m):
+    s = _system(m)
+    assert "PROMPT ANTIGO" not in s and "AgenteLab" not in s and "PrimeiraMente" not in s
+    assert s.index("TOM GERAL da A Gente Assume") < s.index("NESTE NÚMERO")
+    assert m.prompt_antigo().startswith("PROMPT ANTIGO")        # continua guardado
+
+
+def test_sem_saber_a_area_pergunta_qual_e_o_negocio(m):
+    s = _system(m)
+    assert "ainda não sabe qual é o negócio" in s and "MANUAL da" not in s
+
+
+def test_dentista_recebe_as_tres_partes_na_ordem(m):
+    m.salvar_nicho(TEL, "nicho_dentistas")
+    s = _system(m, "sou dentista")
+    assert s.index("TOM GERAL") < s.index("FLUXO DENTISTAS") < s.index("MANUAL da Clínica AGA") < s.index("NESTE NÚMERO")
+    assert "ainda não sabe qual é o negócio" not in s
+
+
+def test_link_e_preco_sempre_presentes(m):
+    s = _system(m)
+    assert f"https://app.exemplo/entrar?tel={TEL}" in s and "R$ 89" in s and "Não peça nome" in s
+
+
+def test_conversao_ja_enviada_nao_repete(m):
+    assert "[CONVERSAO]" in _system(m)
+    m.r.set(f"{m.PITCH_ENVIADO}{TEL}", "1")
+    s = _system(m)
+    assert "[CONVERSAO]" not in s and "não repita" in s
+
+
+def test_sem_parte1_nao_volta_para_o_prompt_antigo(m):
+    NI.salvar_parte1("")
+    s = _system(m)
+    assert "PROMPT ANTIGO" not in s and "A Gente Assume" in s and "NESTE NÚMERO" in s
+
+
+def test_primeiro_contato_nao_cita_o_nome_antigo(m):
+    for pend, nicho in (({"nome": "Ana", "demora_seg": 9}, "nicho_dentistas"), ({"nicho_texto": "oficina"}, None), ({}, None)):
+        m.r.set(f"{m.CONTATO_PEND_PREFIX}{TEL}", __import__("json").dumps(pend))
+        (m.salvar_nicho(TEL, nicho) if nicho else m.r.delete(f"{m.NICHO_PREFIX}{TEL}"))
+        b = m.bloco_primeiro_contato(TEL)
+        assert "AgenteLab" not in b and "ETAPA" not in b
+
+
+def test_falar_em_consulta_nao_vira_interessado(m):
+    _system(m, "quero marcar uma consulta")
+    assert not m.r.keys(f"{m.CONSULTA_PREFIX}*")

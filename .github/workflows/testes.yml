@@ -18,6 +18,10 @@ on:
         description: "Quantas vezes rodar cada conversa (a IA varia de uma vez para outra)"
         type: string
         default: "1"
+      parte3:
+        description: "Parte 3 de dentistas em gzip+base64 (só existe no admin; vazio = roda sem ela)"
+        type: string
+        default: ""
 
 jobs:
   regras:
@@ -41,8 +45,18 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Parte 3 enviada no disparo
+        run: |
+          python - <<'PY'
+          import base64, gzip, json, os
+          v = (json.load(open(os.environ["GITHUB_EVENT_PATH"])).get("inputs") or {}).get("parte3") or ""
+          if v:
+              open(os.path.join(os.environ["RUNNER_TEMP"], "parte3.txt"), "wb").write(gzip.decompress(base64.b64decode(v)))
+          print("Parte 3:", "recebida" if v else "nao enviada")
+          PY
       - name: Conversas
         env:
+          PARTE3_ARQUIVO: ${{ runner.temp }}/parte3.txt
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CLINICA_MODEL: ${{ inputs.modelo }}
           REPETIR: ${{ inputs.repeticoes }}

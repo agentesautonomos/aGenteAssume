@@ -311,3 +311,68 @@ def test_zerar_medicao_so_do_provedor_escolhido(m):
     assert [e["via"] for e in W.ultimos_eventos()] == ["zapi"]
     assert W.resumo("zapi")["recebidas"] == 1
     assert "Zerar medição da Evolution" in TestClient(m.app).get("/admin/whatsapp", auth=ADMIN).text
+
+
+# ---------------- registros sem codigo, mensagem repetida ----------------
+
+def test_registro_do_envio_nao_mostra_a_mensagem(wa, http_falso, monkeypatch, capsys):
+    _, respostas = http_falso
+    texto = "Seu código para entrar na a gente assume: 482913\n\nEle vale por 10 minutos."
+    for via, trecho in (("evolution", "sendText"), ("zapi", "send-text")):
+        for status in (201, 500):
+            respostas[trecho] = (status, {"message": {"conversation": texto}, "erro": "Connection Closed"})
+            asyncio.run(wa.enviar_texto("5551999268735", texto, via=via))
+            saida = capsys.readouterr().out
+            assert "482913" not in saida and "Ele vale" not in saida and str(status) in saida
+            assert ("Connection Closed" in saida) == (status == 500)      # na falha, o motivo continua no registro
+
+
+def test_registro_de_acesso_esconde_chaves():
+    import logging
+    import main
+    for url, fica in (("/webhook?token=SEGREDO", "/webhook?token=***"),
+                      ("/webhook/clinica/sorriso/SEGREDO", "/webhook/clinica/sorriso/***"),
+                      ("/entrar/codigo?t=SEGREDO&erro=x", "/entrar/codigo?t=***&erro=x"),
+                      ("/entrar?tel=5551999998888", "/entrar?tel=5551999998888")):
+        reg = logging.LogRecord("uvicorn.access", 20, "", 0, '%s - "%s %s HTTP/%s" %d', ("1.1.1.1", "POST", url, "1.1", 200), None)
+        assert main.SemSegredoNoLog().filter(reg) and fica in reg.getMessage() and "SEGREDO" not in reg.getMessage()
+
+
+@pytest.fixture
+def principal(wa, monkeypatch):
+    falso = fakeredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(redis, "from_url", lambda *a, **k: falso)
+    monkeypatch.setenv("WHATSAPP_PROVEDOR", "evolution")
+    import main
+    return importlib.reload(main)
+
+
+def test_mensagem_repetida_no_numero_de_vendas(principal, monkeypatch):
+    chegaram = []
+    monkeypatch.setattr(principal, "agendar_resposta", lambda tel, txt: chegaram.append(txt))
+    c = TestClient(principal.app)
+
+    def manda(mid, texto="Oi"):
+        return c.post("/webhook", json={"event": "messages.upsert", "data": {
+            "key": {"remoteJid": "555199268735@s.whatsapp.net", "fromMe": False, "id": mid},
+            "message": {"conversation": texto} if texto else {}}}).json()["status"]
+    assert manda("A", "") == "ignorado"        # aviso sem conteudo nao gasta o id
+    assert [manda("A"), manda("A"), manda("B")] == ["ok", "repetida", "ok"]
+    assert chegaram == ["Oi", "Oi"]
+
+
+def test_mensagem_de_vendas_que_deu_erro_vale_de_novo(principal, monkeypatch):
+    c = TestClient(principal.app)
+    corpo = {"event": "messages.upsert", "data": {"key": {"remoteJid": "555199268735@s.whatsapp.net", "id": "A"},
+                                                  "message": {"conversation": "Oi"}}}
+    monkeypatch.setattr(principal, "agendar_resposta", lambda *a: 1 / 0)
+    assert c.post("/webhook", json=corpo).json()["status"] == "erro"
+    monkeypatch.setattr(principal, "agendar_resposta", lambda *a: None)
+    assert c.post("/webhook", json=corpo).json()["status"] == "ok"
+
+
+def test_paginas_de_outros_projetos_sairam(principal):
+    c = TestClient(principal.app)
+    for p in ("/consulta", "/consulta/checkout", "/consulta/obrigado", "/pagamento", "/pagamento/obrigado"):
+        assert c.get(p).status_code == 404, p
+    assert c.post("/webhook/mercadopago", json={"type": "outro", "data": {"id": "1"}}).json() == {"status": "ignorado"}

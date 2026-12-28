@@ -77,17 +77,22 @@ async def historico_do_dono_evolution(c: dict, tel: str) -> str | None:
     """Data (iso) da última mensagem que o dono mandou para este contato antes de conectar, pela Evolution."""
     if not CL.evo_configurada(c):
         return None
-    try:
-        code, d = await CL._evo("POST", f"/chat/findMessages/{c['evo_instance']}",
-                                {"where": {"key": {"remoteJid": f"{CL.tel_envio(tel)}@s.whatsapp.net", "fromMe": True}},
-                                 "limit": 20}, timeout=15)
-    except Exception as e:
-        print(f"CLINICA {c['slug']} historico do dono: {e}")
+    regs, respondeu = [], False
+    for numero in CL.variantes_tel(CL.tel_envio(tel)):      # o WhatsApp guarda o contato com ou sem o 9 extra
+        try:
+            code, d = await CL._evo("POST", f"/chat/findMessages/{c['evo_instance']}",
+                                    {"where": {"key": {"remoteJid": f"{numero}@s.whatsapp.net", "fromMe": True}},
+                                     "limit": 20}, timeout=15)
+        except Exception as e:
+            print(f"CLINICA {c['slug']} historico do dono: {e}")
+            continue
+        if code >= 300:
+            continue
+        respondeu = True
+        msgs = d.get("messages", d)
+        regs += (msgs.get("records", []) if isinstance(msgs, dict) else (msgs if isinstance(msgs, list) else d.get("lista", []))) or []
+    if not respondeu:
         return None
-    if code >= 300:
-        return None
-    msgs = d.get("messages", d)
-    regs = msgs.get("records", []) if isinstance(msgs, dict) else (msgs if isinstance(msgs, list) else d.get("lista", []))
     marcas = []
     for m in regs or []:
         if not isinstance(m, dict):

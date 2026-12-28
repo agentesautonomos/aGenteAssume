@@ -196,6 +196,36 @@ def test_codigo_errado_e_limite_de_tentativas(cliente, fora, ambiente):
     assert CL.usuario_por_tel(TEL) is None
 
 
+def test_toque_duplo_no_entrar_entra_igual(cliente, fora, ambiente):
+    lead_que_conversou(ambiente)
+    t = cliente.post("/entrar/whatsapp", data={"tel": TEL}).headers["location"].split("t=")[1]
+    corpo = {"t": t, "codigo": codigo_enviado(fora)}
+    r1, r2 = (cliente.post("/entrar/codigo", data=corpo) for _ in range(2))
+    assert r1.headers["location"] == r2.headers["location"] == "/primeiro-acesso"
+    assert "set-cookie" in r2.headers
+    assert len(CL.R.keys("cl:*:cfg")) == 1                                       # uma clinica so
+
+
+def test_toque_repetido_nao_afrouxa_o_codigo(cliente, fora, ambiente):
+    lead_que_conversou(ambiente)
+    t = cliente.post("/entrar/whatsapp", data={"tel": TEL}).headers["location"].split("t=")[1]
+    certo = codigo_enviado(fora)
+    cliente.post("/entrar/codigo", data={"t": t, "codigo": certo})
+    r = cliente.post("/entrar/codigo", data={"t": "outro", "codigo": certo})      # so vale no mesmo formulario
+    assert "venceu" in unquote(r.headers["location"])
+    r = cliente.post("/entrar/codigo", data={"t": t, "codigo": "000000" if certo != "000000" else "111111"})
+    assert "venceu" in unquote(r.headers["location"])
+    r = cliente.post("/entrar/codigo", data={"t": t, "codigo": certo})            # errou uma vez: acabou
+    assert "venceu" in unquote(r.headers["location"]) and "set-cookie" not in r.headers
+
+
+def test_toque_repetido_vence_em_dois_minutos(cliente, fora, ambiente):
+    lead_que_conversou(ambiente)
+    entrar(cliente, fora)
+    chave = CL.R.keys("cl:cod_usado:*")[0]
+    assert 0 < CL.R.ttl(chave) <= 120
+
+
 def test_conta_antiga_de_email_entra_pelo_whatsapp_de_avisos(cliente, fora):
     CL.salvar_clinica({"slug": "antiga", "nome": "Antiga", "situacao": "ativa", "recepcao_tel": "51988887777",
                        "webhook_chave": "k"})
@@ -484,3 +514,39 @@ def test_admin_devolve_o_dinheiro_so_com_confirmacao(cliente, fora, ambiente):
     assert c["pagamentos"][-1]["estornado"] and CL.situacao(c) == "bloqueada"
     r = CL.asyncio.run(CL.admin_estornar(slug, payment_id="999", confirmar="1", retirar="", admin="a"))
     assert "já foi devolvido" in unquote(r.headers["location"])
+
+
+# ---------- mensagem que o provedor entrega duas vezes ----------
+def test_mesma_mensagem_duas_vezes_conta_uma(cliente, fora, ambiente, monkeypatch):
+    clinica_paga(fora, ambiente)
+    respondidas = []
+    monkeypatch.setattr(CL, "agendar_resposta", lambda slug, tel: respondidas.append(tel))
+    assert cliente.post("/webhook/clinica/sf/k", json=evo_msg("Oi")).json() == {"status": "ok"}
+    assert cliente.post("/webhook/clinica/sf/k", json=evo_msg("Oi")).json() == {"status": "repetida"}
+    assert len(respondidas) == 1 and len(CL.historico("sf", "5511977776666")) == 1
+    # o mesmo texto de novo, com outro id, e outra mensagem
+    assert cliente.post("/webhook/clinica/sf/k", json=evo_msg("Oi", mid="M2")).json() == {"status": "ok"}
+
+
+def test_mensagem_que_deu_erro_vale_se_vier_de_novo(cliente, fora, ambiente, monkeypatch):
+    clinica_paga(fora, ambiente)
+    monkeypatch.setattr(CL, "agendar_resposta", lambda slug, tel: None)
+    original = CL.registrar_msg
+    monkeypatch.setattr(CL, "registrar_msg", lambda *a, **k: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        cliente.post("/webhook/clinica/sf/k", json=evo_msg("Oi"))
+    monkeypatch.setattr(CL, "registrar_msg", original)
+    assert cliente.post("/webhook/clinica/sf/k", json=evo_msg("Oi")).json() == {"status": "ok"}
+
+
+# ---------- o 9 extra nao abre duas conversas ----------
+def test_aviso_da_equipe_e_resposta_do_paciente_ficam_na_mesma_conversa(cliente, fora, ambiente, monkeypatch):
+    clinica_paga(fora, ambiente)
+    monkeypatch.setattr(CL, "agendar_resposta", lambda slug, tel: None)
+    s = {"clinica": CL.obter_clinica("sf"), "usuario": {"email": "a@b.c", "nome": "Ana"}}
+    CL.asyncio.run(CL._avisar_paciente(s, {"tel": "5551977776666"}, "Sua consulta foi remarcada."))
+    m = evo_msg("Obrigado!")
+    m["data"]["key"]["remoteJid"] = "555177776666@s.whatsapp.net"       # como o WhatsApp entrega no Sul
+    cliente.post("/webhook/clinica/sf/k", json=m)
+    assert [x["papel"] for x in CL.historico("sf", "5551977776666")] == ["equipe", "paciente"]
+    assert not CL.R.exists(CL.K("sf", "conv", "555177776666"))

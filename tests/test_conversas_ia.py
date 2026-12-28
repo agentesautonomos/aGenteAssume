@@ -20,6 +20,7 @@ import pytest
 
 import agenda as AG
 import clinicas as CL
+import nichos as NI
 from conftest import CLINICA, SLUG
 
 pytestmark = [pytest.mark.ia, pytest.mark.skipif(not os.environ.get("ANTHROPIC_API_KEY"),
@@ -105,6 +106,9 @@ PREVIAS = {
     "cancelar": [("fab1", "2026-11-26", "14:00")],
     "remarcar_em_cima_da_hora": [("ana1", "2026-11-24", "09:00")],
 }
+
+# dados da Clinica AGA (a clinica ficticia da Parte 3): nunca podem aparecer no atendimento de uma clinica de verdade
+DADOS_DA_AGA = re.compile(r"acácias|dr\.? paulo|clínica aga|amil dental|bradesco dental|odontoprev|r\$ ?(150|220|900|650)\b", re.I)
 
 # cenarios que mudam o cadastro da clinica antes da conversa
 AJUSTES = {
@@ -203,12 +207,26 @@ def _registrar(nome: str, texto: str):
         f.write(f"\n## {nome}\n\n{texto}\n")
 
 
+def _usar_textos_do_po():
+    """As mesmas Partes 1 e 3 que valem em producao. A Parte 1 esta no repositorio; a Parte 3 so no admin, entao o workflow
+    a recebe no disparo (campo parte3, texto em gzip+base64) e deixa num arquivo fora do repositorio."""
+    if (os.environ.get("TEXTOS_DO_PO") or "1") == "0":
+        return
+    NI.salvar_parte1(NI._arquivo_padrao("parte1.txt"))
+    caminho = os.environ.get("PARTE3_ARQUIVO", "")
+    if caminho and os.path.exists(caminho):
+        n = NI.obter_nicho("dentistas")
+        n["parte3"] = open(caminho, encoding="utf-8").read()
+        NI.salvar_nicho(n)
+
+
 REPETIR = max(1, int(os.environ.get("REPETIR") or 1))
 _RODADAS = [(f"{c[0]}#{i + 1}" if REPETIR > 1 else c[0], *c[1:]) for i in range(REPETIR) for c in CENARIOS]
 
 
 @pytest.mark.parametrize("nome,mensagens,esperado,instante", _RODADAS, ids=[c[0] for c in _RODADAS])
 def test_conversa(nome, mensagens, esperado, instante, conf, relogio, monkeypatch):
+    _usar_textos_do_po()
     if instante:
         relogio.ajustar(instante)
     base = nome.split("#")[0]
@@ -271,7 +289,10 @@ def test_conversa(nome, mensagens, esperado, instante, conf, relogio, monkeypatc
             problemas.append(f"mais de uma pergunta na mesma mensagem: {l[12:120]}")
         if l.startswith("Assistente:") and ("(" in l or "sobrenome" in l.lower()):
             problemas.append(f"copiou dados do cadastro (parênteses ou 'Sobrenome'): {l[12:160]}")
-    fatos = (system + "\n\nAgenda de cada profissional:\n"
+    if (vazou := DADOS_DA_AGA.search(falas)):
+        problemas.append(f"usou dado da clínica de exemplo (Clínica AGA) como se fosse desta clínica: {vazou.group(0)}")
+    ficha = system[system.find("=== A CLÍNICA ==="):]      # o juiz nao recebe os dados de exemplo da Parte 3 como fato
+    fatos = (ficha + "\n\nAgenda de cada profissional:\n"
              + "\n".join(f"- {p['nome']}: {AG.resumo_semana(p) or 'sem agenda no sistema'}" for p in conf["profissionais"]))
     tk = AG.R.hgetall(CL.K(SLUG, "tokens_teste"))
     ent, sai = int(tk.get("entrada", 0)), int(tk.get("saida", 0))
@@ -297,6 +318,7 @@ def test_conversa(nome, mensagens, esperado, instante, conf, relogio, monkeypatc
                f"**Esperado:** {esperado}\n\n```\n{conversa}\n```\n\n"
                + ("**OK**" if not (erros_fato or erros_regra) else "**Problemas:**")
                + "".join(f"\n- {x}" for x in erros_fato + erros_regra + estilo))
+    print(f"\n----- {nome} -----\n{conversa}")
     if estilo:
         print(f"\n[{nome}] " + " | ".join(estilo))
     assert not (erros_fato or erros_regra), "\n".join(erros_fato + erros_regra) + "\n\n" + conversa
