@@ -139,8 +139,8 @@ def test_403_sem_permissao_desconecta_e_avisa(conf, google, monkeypatch):
 
 
 def test_ao_conectar_leva_as_consultas_que_ja_existiam(conf, ambiente, monkeypatch):
-    from datetime import datetime, timedelta
-    amanha = datetime.now(AG.BR).date() + timedelta(days=1)
+    from datetime import timedelta
+    amanha = AG.agora_local().date() + timedelta(days=1)
     while amanha.weekday() >= 5:
         amanha += timedelta(days=1)
     ok, it = AG.reservar(SLUG, conf, ANA, amanha, "09:00", {"paciente": "Maria"})
