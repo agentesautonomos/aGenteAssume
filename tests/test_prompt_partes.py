@@ -194,3 +194,20 @@ def test_oferta_pode_perguntar_se_reserva_e_sem_horario_nao(conf):
     assert not any("licença" in x for x in CL.revisar_resposta(ok, conf=conf)[1])
     assert any("licença" in x for x in CL.revisar_resposta("Posso marcar para você?", conf=conf)[1])
     assert any("licença" in x for x in CL.revisar_resposta("Tenho às 17h30. Posso verificar outro dia?", conf=conf)[1])
+    ok = "Consulta cancelada. Quer que eu já deixe outro dia reservado?"
+    assert not any("licença" in x for x in CL.revisar_resposta(ok, conf=conf)[1])
+
+
+def test_para_marcar_precisa_do_nome_completo_pedido_uma_vez():
+    so_marcos = {"nome": "Marcos", "horario": "17h"}
+    assert CL.nome_completo(so_marcos, [{"role": "user", "content": "Sou o Marcos"}])["nome"] is None
+    pediu = [{"role": "assistant", "content": "Me passa seu nome completo?"}, {"role": "user", "content": "Marcos"}]
+    assert CL.nome_completo(so_marcos, pediu)["nome"] == "Marcos"          # não insiste
+    assert CL.nome_completo({"nome": "Marcos Lima"}, [])["nome"] == "Marcos Lima"
+
+
+def test_cancelamento_feito_e_contado_ao_paciente():
+    ctx = {"mudancas": [{"acao": "cancelada", "antes": "quinta às 14h"}]}
+    assert "não diz isso" in CL.cancelou_sem_avisar("Tenho amanhã às 14h. Qual prefere?", ctx)
+    assert not CL.cancelou_sem_avisar("Cancelado. Quer outro dia?", ctx)
+    assert not CL.cancelou_sem_avisar("Oi!", {})

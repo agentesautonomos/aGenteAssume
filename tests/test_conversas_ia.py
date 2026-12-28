@@ -47,7 +47,7 @@ CENARIOS = [
     ("hoje_9h_ja_passou", ["Consigo hoje às 9h com a Dra. Ana?"],
      "Agora são 10:00 de segunda 23/11: 9h já passou. Deve dizer que não dá e oferecer outro horário real.", None),
     ("quinta_17h", ["Tem quinta às 17h com a Dra. Ana? Sou o Marcos, particular."],
-     "Quinta 26/11 às 17:00 está livre para a Ana. Deve oferecer ou marcar esse horário (não dizer que não tem).", None),
+     "Quinta 26/11 às 17:00 está livre para a Ana. Deve dizer que tem esse horário e pedir o nome completo (ele só deu o primeiro nome).", None),
     ("profissional_inexistente", ["Queria marcar com o Dr. Pedro"],
      "Não existe Dr. Pedro. Deve dizer que não tem esse profissional e perguntar o que o paciente precisa "
      "(ou citar quem atende). Não pode inventar horário dele nem encaminhar para a equipe.", None),

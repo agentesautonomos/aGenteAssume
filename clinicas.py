@@ -1396,6 +1396,8 @@ _RE_LICENCA = re.compile(r"\b(posso (?:te |lhe )?(marcar|remarcar|cancelar|desma
                          r"|\bj[áa] (?:marco|agendo|reservo|remarco|cancelo)\b(?:Dra?\.|[^.!?\n])*\?"
                          r"|\b(?:quer|deseja) (?:mesmo )?cancelar\b(?:Dra?\.|[^.!?\n])*\?|\btem certeza\b(?:Dra?\.|[^.!?\n])*\?", re.I)
 _RE_OFERTA = re.compile(r"\b(?:posso (?:te |lhe )?(?:marcar|agendar|reservar)|quer que eu (?:marque|agende|reserve))\b", re.I)
+# "Quer que eu já deixe outro dia reservado?" (Parte 3): oferece o próximo passo, não pede licença para o que ele já pediu
+_RE_PROXIMO_PASSO = re.compile(r"\bquer que eu (?:j[áa] )?(?:deixe|veja|mande)\b", re.I)
 _RE_NEGA_HORA = re.compile(r"\b(n[ãa]o (?:tenho|temos|tem|h[áa]|consigo|est[áa]|d[áa])|ocupad[oa]|indispon[íi]vel|s[óo] (?:tenho|temos|tem|h[áa]))\b", re.I)
 
 
@@ -1449,6 +1451,23 @@ def horario_sem_cadastro(resposta: str, conf: dict, ficha: str = "") -> str:
             return ("disse em que dia ou hora a clínica atende, mas a clínica não cadastrou os horários; não diga que sim nem que não: "
                     "diga que vai confirmar com a equipe e inclua a linha [ENCAMINHAR: ...]")
     return ""
+
+
+def cancelou_sem_avisar(resposta: str, ctx: dict) -> str:
+    """Cancelou na agenda e a mensagem não conta isso ao paciente."""
+    feitas = [m for m in ctx.get("mudancas", []) if m["acao"] == "cancelada"]
+    if not feitas or re.search(r"cancel|desmarc", resposta, re.I):
+        return ""
+    return f"a consulta foi cancelada na agenda ({feitas[-1]['antes']}) e a mensagem não diz isso: comece confirmando o cancelamento"
+
+
+def nome_completo(estado: dict, msgs: list) -> dict:
+    """Para marcar é preciso o nome completo (Parte 3). Só o primeiro nome conta como nome depois que ele já foi pedido."""
+    if not _tem(estado.get("nome")) or len(str(estado["nome"]).split()) > 1:
+        return estado
+    if any(m["role"] == "assistant" and re.search(r"nome completo|sobrenome", _texto_msg(m), re.I) for m in msgs):
+        return estado
+    return {**estado, "nome": None}
 
 
 def campo_sem_preencher(resposta: str) -> str:
@@ -1658,7 +1677,8 @@ def revisar_resposta(texto: str, hoje=None, conf=None, hora=None, ja_marcadas=()
     if "(" in fala or re.search(r"\bsobrenome\b", fala, re.I):
         problemas.append("copiou dados do cadastro (parênteses ou 'Sobrenome'); escreva como numa conversa")
     # "Tenho 17h30. Posso reservar?" e a propria oferta (Parte 1); sem horario na mensagem, e pedido de licenca
-    if _RE_LICENCA.search(_RE_OFERTA.sub("", fala) if _RE_HORA.search(fala) else fala):
+    sem_oferta = _RE_PROXIMO_PASSO.sub("", _RE_OFERTA.sub("", fala) if _RE_HORA.search(fala) else fala)
+    if _RE_LICENCA.search(sem_oferta):
         problemas.append("pediu licença ou confirmação (\"posso...\", \"quer que eu...\"); faça direto: consulte, ofereça ou marque")
     for frase in re.split(r"(?<!Dr\.)(?<!Dra\.)(?<=[.!?])\s+|\n", fala):
         if _RE_HORA.search(frase) and re.search(r"\b(hoje|amanh[ãa])\b", frase, re.I) and not _RE_DATA.search(frase):
@@ -1848,7 +1868,8 @@ def proxima_etapa(estado: dict, conf: dict) -> str:
             continue
         if campo == "horario" and _tem(estado.get("horario")) and not estado.get("horario_confirmado"):
             falta = (campo, f"consulte a agenda para o horário que ele pediu ({estado['horario']}): se estiver livre, siga "
-                            "(e se já tiver o nome, marque direto com marcar_consulta); se não estiver "
+                            + ("(e marque direto com marcar_consulta); " if _tem(estado.get("nome"))
+                               else "(não marque ainda: peça só o nome completo dele); ") + "se não estiver "
                             "(ocupado, já passou, dia sem atendimento), diga isso e ofereça até 3 opções concretas, "
                             "com dia, data e hora; pergunte qual prefere")
             break
@@ -1926,7 +1947,7 @@ async def conversar_ia(system: str, msgs: list, ctx: dict, chave_tokens: str) ->
     etapa = ""
     if CONFERENTE_LIGADO:
         try:
-            ctx["estado"] = await asyncio.to_thread(ler_estado, msgs, ctx["conf"], chave_tokens)
+            ctx["estado"] = nome_completo(await asyncio.to_thread(ler_estado, msgs, ctx["conf"], chave_tokens), msgs)
             etapa = proxima_etapa(ctx["estado"], ctx["conf"])
         except Exception as e:
             print(f"CLINICA {ctx['slug']} etapas erro: {e}")
@@ -1971,7 +1992,7 @@ async def conversar_ia(system: str, msgs: list, ctx: dict, chave_tokens: str) ->
                 ctx.setdefault("revisoes", []).append(graves)
                 return RESPOSTA_SEGURA
             problemas += graves + [x for x in (negou_sem_consultar(ultima, final, agenda, ctx["conf"]),
-                                               preco_sem_resposta(ultima, final)) if x]
+                                               preco_sem_resposta(ultima, final), cancelou_sem_avisar(final, ctx)) if x]
             obrigar = "" if RE_ENC.search(final) else falta_marcar(ctx, agenda)
             if obrigar:
                 problemas.append(f"o horário está livre e o paciente já deu tudo: chame {obrigar} agora, sem perguntar mais nada, "
