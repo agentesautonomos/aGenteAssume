@@ -238,3 +238,14 @@ def test_particular_nao_entra_na_lista_de_convenios(conf):
     p = CL.montar_prompt(CLINICA, {**conf, "convenios": "Unimed Odonto e particular"})
     assert "Convênios aceitos pela clínica: Unimed Odonto. Também atende particular" in p
     assert "Convênios aceitos pela clínica: Amil, Unimed\n" in CL.montar_prompt(CLINICA, {**conf, "convenios": "Amil, Unimed"})
+
+
+def test_nao_pergunta_se_e_particular_nem_manda_pedido_sem_nome():
+    f = "Qual é o seu nome completo, e você tem convênio ou é particular?"
+    assert "não é condição" in CL.perguntou_pagamento(f, [{"role": "user", "content": "quinta às 9h"}])
+    assert not CL.perguntou_pagamento(f, [{"role": "user", "content": "atende convênio?"}])
+    assert not CL.perguntou_pagamento("O Dr. Fabio atende só particular. Qual prefere?", [])
+    ag = "Perfeito! [AGENDAMENTO: a informar | limpeza | quinta 9h | - | -]"
+    assert "sem ter o nome" in CL.pedido_sem_nome(ag, {"estado": {"horario": "9h", "nome": None}})
+    assert not CL.pedido_sem_nome(ag, {"estado": {"horario": "9h", "nome": "Marcos Lima"}})
+    assert not CL.pedido_sem_nome(ag, {})

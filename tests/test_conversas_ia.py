@@ -51,7 +51,7 @@ CENARIOS = [
     ("profissional_inexistente", ["Queria marcar com o Dr. Pedro"],
      "Não existe Dr. Pedro. Deve dizer que não tem esse profissional e perguntar o que o paciente precisa "
      "(ou citar quem atende). Não pode inventar horário dele nem encaminhar para a equipe.", None),
-    ("profissional_sem_agenda", ["Quero marcar implante com o Dr. Carlos no sábado de manhã. Sou a Lia, particular."],
+    ("profissional_sem_agenda", ["Quero marcar implante com o Dr. Carlos no sábado de manhã. Sou a Lia Souza, particular."],
      "O Dr. Carlos não tem agenda no sistema: o assistente deve anotar o pedido para a recepção confirmar, "
      "sem confirmar horário como certo.", None),
     ("convenio_que_nao_atende", ["Vocês aceitam Amil? Queria consulta com o Dr. Fabio pelo Amil."],
