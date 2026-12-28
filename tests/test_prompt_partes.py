@@ -172,3 +172,69 @@ def test_clinica_sem_horario_cadastrado_nao_inventa_dia():
     p = []
     CL._ficha_e_regras(p, {"slug": "x"}, vazia, "X", False)
     assert any("Funcionamento: não cadastrado" in linha for linha in p)
+
+
+def test_demonstracao_tem_lugar_proprio_e_nunca_vai_para_a_clinica(conf):
+    NI.salvar_parte1("TOM")
+    n = NI.obter_nicho("dentistas")
+    n.update(parte3="## Parte 3: Demonstração à parte\nA consulta custa {valor da ficha}.", parte3_demo="## Ficha\nClareamento R$ 900")
+    NI.salvar_nicho(n)
+    p = CL.montar_prompt(CLINICA, conf)
+    assert "Demonstração à parte" in p                 # com o campo próprio, o manual vai inteiro, sem filtro por título
+    assert "R$ 900" not in p and "{valor da ficha}, escreva o preço" in p
+
+
+def test_campo_entre_chaves_nao_sai_para_o_paciente():
+    assert "{valor da ficha}" in CL.campo_sem_preencher("A consulta custa {valor da ficha}.")
+    assert CL.campo_sem_preencher("A consulta custa R$ valor não cadastrado.")
+    assert CL.campo_sem_preencher("A consulta custa o valor que a clínica informar.")
+    assert not CL.campo_sem_preencher("A consulta custa R$ 150.")
+
+
+def test_sem_preco_cadastrado_o_assistente_e_avisado(conf):
+    NI.salvar_parte1("TOM")
+    n = NI.obter_nicho("dentistas")
+    n.update(parte3="A consulta custa {valor da ficha}.", parte3_demo="x")
+    NI.salvar_nicho(n)
+    assert "Preço: nenhum cadastrado" in CL.montar_prompt(CLINICA, {**conf, "primeiro_preco": "", "extra": ""})
+    assert "Preço: nenhum cadastrado" not in CL.montar_prompt(CLINICA, {**conf, "primeiro_preco": "Consulta R$ 200"})
+
+
+def test_oferta_pode_perguntar_se_reserva_e_sem_horario_nao(conf):
+    ok = "Tenho quinta 26/11 às 17h30. Posso reservar?"
+    assert not any("licença" in x for x in CL.revisar_resposta(ok, conf=conf)[1])
+    assert any("licença" in x for x in CL.revisar_resposta("Posso marcar para você?", conf=conf)[1])
+    assert any("licença" in x for x in CL.revisar_resposta("Tenho às 17h30. Posso verificar outro dia?", conf=conf)[1])
+    ok = "Consulta cancelada. Quer que eu já deixe outro dia reservado?"
+    assert not any("licença" in x for x in CL.revisar_resposta(ok, conf=conf)[1])
+
+
+def test_para_marcar_precisa_do_nome_completo_pedido_uma_vez():
+    so_marcos = {"nome": "Marcos", "horario": "17h"}
+    assert CL.nome_completo(so_marcos, [{"role": "user", "content": "Sou o Marcos"}])["nome"] is None
+    pediu = [{"role": "assistant", "content": "Me passa seu nome completo?"}, {"role": "user", "content": "Marcos"}]
+    assert CL.nome_completo(so_marcos, pediu)["nome"] == "Marcos"          # não insiste
+    assert CL.nome_completo({"nome": "Marcos Lima"}, [])["nome"] == "Marcos Lima"
+
+
+def test_cancelamento_feito_e_contado_ao_paciente():
+    ctx = {"mudancas": [{"acao": "cancelada", "antes": "quinta às 14h"}]}
+    assert "não diz isso" in CL.cancelou_sem_avisar("Tenho amanhã às 14h. Qual prefere?", ctx)
+    assert not CL.cancelou_sem_avisar("Cancelado. Quer outro dia?", ctx)
+    assert not CL.cancelou_sem_avisar("Oi!", {})
+
+
+def test_horario_que_nao_veio_da_agenda_e_apontado(conf, monkeypatch):
+    monkeypatch.setattr(CL.AG, "profs_com_agenda", lambda c: [{"id": "x"}])
+    f = lambda txt, agenda=(), msgs=(), marcadas=(): CL.ofereceu_sem_consultar(txt, list(agenda), list(msgs), "Seg a sex 8h às 18h", set(marcadas), conf)
+    assert "sem olhar a agenda" in f("Tenho quinta 26/11 às 16h. Qual prefere?")
+    assert not f("Tenho quinta 26/11 às 16h.", agenda=["ver_horarios_livres({}) -> 16:00"])
+    assert not f("Pronto, às 16h.", msgs=[{"role": "user", "content": "pode ser às 16h"}])
+    assert not f("Sua consulta das 14h foi cancelada.", marcadas=[(14, 0)])
+    assert not f("Atendemos das 8h às 18h.")
+
+
+def test_particular_nao_entra_na_lista_de_convenios(conf):
+    p = CL.montar_prompt(CLINICA, {**conf, "convenios": "Unimed Odonto e particular"})
+    assert "Convênios aceitos pela clínica: Unimed Odonto. Também atende particular" in p
+    assert "Convênios aceitos pela clínica: Amil, Unimed\n" in CL.montar_prompt(CLINICA, {**conf, "convenios": "Amil, Unimed"})

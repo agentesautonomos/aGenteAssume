@@ -1045,24 +1045,11 @@ def bloco_prospeccao(telefone: str) -> str:
            "de conversao com as opcoes 1 e 2.\n")
     if fl.get("fase") == "fim":
         txt += ("A mensagem de conversao com as opcoes JA foi enviada. Se a pessoa responder 1 (ou disser que quer contratar): "
-                f"mande o link {link_contratar(telefone)} para ela entrar com o proprio WhatsApp, pagar e conectar. "
+                "mande a \"Resposta à opção 1\" da Parte 2, com as palavras de la. "
                 "Se responder 2 ou fizer uma pergunta: responda curto e direto, como A Gente Assume "
                 f"(voce cuida do WhatsApp do negocio, responde os clientes 24h; {texto_preco()}), "
                 "e termine com \"Qual a sua proxima duvida?\", sem repetir o menu.\n")
     return txt + "=== FIM ===\n"
-
-
-def bloco_area_livre(telefone: str, nicho) -> str:
-    """Lead com area informada na importacao mas sem arquivo de nicho: improvisa sem perguntar a area."""
-    if nicho:
-        return ""
-    info = obter_lead_info(telefone)
-    area = (info.get("nicho_texto") or "").strip()
-    if not area or not info.get("sem_script"):
-        return ""
-    return (f"\n\n=== AREA DA PESSOA (SEM SCRIPT PRONTO) ===\n"
-            f"A area dela e: {area}. NAO pergunte a area. Se ela quiser ver como funciona, faca a demonstracao com um "
-            "negocio ficticio dessa area, com o nome AGA (Parte 1), avisando que os dados sao de exemplo.\n=== FIM ===\n")
 
 
 def bloco_primeiro_contato(telefone: str) -> str:
@@ -1098,8 +1085,8 @@ def bloco_primeiro_contato(telefone: str) -> str:
         linhas.append(
             f"Voce JA SABE a area dela: {pend['nicho_texto']} (nao ha script pronto). NAO pergunte a area. "
             "Nesta primeira resposta, em uma unica mensagem: (1) a frase sobre a demora, se houver; (2) chame pelo nome, se souber; "
-            "(3) apresente-se em 1 frase como A Gente Assume; (4) avise que vai atender como um negocio ficticio da area dela, com o nome AGA e "
-            "dados de exemplo, e convide a mandar a primeira mensagem como cliente. Maximo 6 linhas.")
+            "(3) apresente-se em 1 frase como A Gente Assume; (4) use a segunda mensagem da etapa 0 da Parte 2 "
+            "(area sem nicho cadastrado) e convide a mandar a primeira mensagem como cliente. Maximo 6 linhas.")
     else:
         linhas.append("Em seguida, na mesma mensagem, apresente-se e pergunte qual e o negocio dela. Maximo 5 linhas.")
     linhas.append("Isso vale SO nesta primeira resposta: depois nao volte a falar da demora nem se reapresente.")
@@ -1317,48 +1304,58 @@ SEM_PARTE1 = ("Você fala como A Gente Assume, que cuida do WhatsApp de pequenos
               "mensagens curtas, uma pergunta por vez e sem emoji. Nunca invente informação: se não souber, diga que vai confirmar.")
 
 
+def _textos_do_nicho(nicho) -> tuple[dict, bool]:
+    """(cadastro cujos textos valem para esta pessoa, se é mesmo o nicho dela). Sem nicho cadastrado, vale a
+    Clínica AGA, como manda a etapa 0 da Parte 2."""
+    import nichos as NI
+    cad = NI.nicho_do_arquivo(nicho)
+    if cad and any((cad.get(k) or "").strip() for k in ("parte3", "parte3_demo")):
+        return cad, True
+    return NI.obter_nicho(NI.NICHO_PADRAO), False
+
+
 def bloco_vendas(telefone: str, nicho) -> str:
-    """O que so o sistema sabe do numero de vendas: quem escreve aqui, o link para contratar e o que ja foi enviado.
-    O jeito de falar, o preco e as respostas estao nas Partes 1, 2 e 3 (textos do Francisco)."""
+    """O que so o sistema sabe do numero de vendas: quem escreve aqui, o que ja se sabe da pessoa e o que ja foi enviado.
+    O que falar esta nas Partes 1, 2 e 3 (textos do Francisco); aqui so se diz qual trecho vale agora."""
+    cad, proprio = _textos_do_nicho(nicho)
+    ficticio = cad.get("ficticio") or "Clínica AGA"
     linhas = [
         "\n\n=== NESTE NÚMERO (instruções do sistema) ===",
         "Este é o WhatsApp da própria A Gente Assume. Quem escreve é dono ou equipe de um negócio que está conhecendo a gente. "
         "Seu papel aqui é \"A Gente Assume\" (Parte 1); você só vira o negócio fictício durante a demonstração.",
-        "A Parte 2 é a sequência de quando a gente procura o negócio, e o SISTEMA envia a isca e as mensagens dos ramos. "
-        "Se a pessoa chegou por conta própria, não mande nada disso.",
+        "Da Parte 2, o SISTEMA envia a isca, os ramos, a mensagem de conversão com as opções 1 e 2 e a nutrição: não mande nada disso. "
+        "Você usa a etapa 0, a demonstração e a resposta à opção 1.",
+        f"DEMONSTRAÇÃO: siga o \"Modo demonstração\" da Parte 3. Você é a {ficticio}, com a ficha de exemplo, até a pessoa pedir para "
+        "parar. Durante a demonstração, pergunta de preço é sobre a consulta ou o serviço do exemplo, não sobre a mensalidade, e "
+        "{valor da ficha} é o preço da ficha de exemplo. Nunca mande chaves { }.",
     ]
-    ficticio = ""
-    if nicho:
-        import nichos as NI
-        ficticio = (NI.nicho_do_arquivo(nicho) or {}).get("ficticio") or ""
-    if ficticio:
-        linhas.append(f"DEMONSTRAÇÃO: quando a pessoa pedir para ver, a sua próxima mensagem já é a abertura do \"Modo demonstração\" da "
-                      f"Parte 3: avise que a partir de agora você é a {ficticio}, com dados de exemplo, e peça para ela mandar a primeira "
-                      f"mensagem como cliente. Dali em diante, responda como a {ficticio}, com a ficha da Parte 3, até ela pedir para parar. "
-                      "Durante a demonstração, pergunta de preço é sobre a consulta ou o serviço do exemplo, não sobre a mensalidade.")
-    elif not nicho and not (obter_lead_info(telefone).get("nicho_texto") or "").strip():
-        linhas.append("Você ainda não sabe qual é o negócio desta pessoa. Se ela só cumprimentou, cumprimente. Se perguntou algo, "
-                      "responda e termine perguntando qual é o negócio dela. Só comece a demonstração depois de saber.")
-    linhas.append("Não pergunte o nome do negócio, o nome da pessoa nem as dificuldades dela, e não comece a ativação (as 7 confirmações) "
-                  "por aqui: isso acontece depois que ela entra pelo link.")
+    area = (obter_lead_info(telefone).get("nicho_texto") or "").strip()
+    if not nicho and not proprio:
+        linhas.append((f"A área desta pessoa é {area}, que não tem nicho cadastrado. Não pergunte a área: quando ela quiser ver, use a "
+                       "segunda mensagem da etapa 0 da Parte 2 e demonstre.") if area else
+                      ("Você ainda não sabe qual é o negócio desta pessoa. Se ela só cumprimentou, cumprimente. Se quer ver como "
+                       "funciona, use a etapa 0 da Parte 2, com as palavras de lá. Se perguntou outra coisa, responda e termine "
+                       "perguntando qual é o negócio dela. Se ela já disse a área e você está lendo este aviso, a área não tem nicho "
+                       "cadastrado: vale a segunda mensagem da etapa 0. Não comece a demonstração antes de saber a área."))
     linhas += [
-        "CONTRATAR: quando a pessoa disser que quer contratar, ou responder 1 depois das opções, mande na mesma hora este link, "
-        "sem oferecer demonstração antes e sem perguntar nada: "
-        f"{link_contratar(telefone)} . Nele ela entra com o próprio WhatsApp, paga e conecta. Não peça nome, e-mail, telefone "
-        "nem horário: não existe reunião, ligação nem visita para contratar.",
+        "Não pergunte o nome do negócio, o nome da pessoa nem as dificuldades dela, e não comece a ativação (as 7 confirmações) "
+        "por aqui: isso acontece depois que ela entra pelo link.",
+        "CONTRATAR: quando a pessoa disser que quer contratar, ou responder 1 depois das opções, mande na mesma hora a \"Resposta à "
+        "opção 1\" da Parte 2, com as palavras de lá, sem oferecer demonstração antes e sem perguntar nada. "
+        f"O link é {link_contratar(telefone)} . Não existe reunião, ligação nem visita para contratar.",
         f"Preço de hoje, para quando perguntarem: {texto_preco()}. Se outro texto disser outro valor, vale este.",
     ]
     if r.get(f"{PITCH_ENVIADO}{telefone}"):
         linhas.append("A mensagem de conversão com as opções 1 e 2 já foi enviada: não repita.")
     else:
         linhas.append("FIM DA DEMONSTRAÇÃO: quando a pessoa pedir para parar ou para saber como funciona, escreva só "
-                      f"\"Essa foi a {ficticio or 'demonstração'} atendendo.\" e termine com [CONVERSAO], sem explicar o serviço nessa "
+                      f"\"Essa foi a {ficticio} atendendo.\" e termine com [CONVERSAO], sem explicar o serviço nessa "
                       "mensagem: o SISTEMA manda logo depois a mensagem de conversão com as opções 1 e 2.")
     return "\n".join(linhas) + "\n=== FIM ===\n"
 
 
 def montar_prompt_vendas(telefone: str, nicho) -> str:
-    """Prompt do numero de vendas: Parte 1 + Parte 2 e Parte 3 do nicho + instrucoes do sistema.
+    """Prompt do numero de vendas: Parte 1 + Parte 2 e Parte 3 (Manual e Demonstracao) do nicho + instrucoes do sistema.
     O prompt principal antigo (/admin/prompt) nao entra mais."""
     import nichos as NI
     partes = []
@@ -1369,16 +1366,16 @@ def montar_prompt_vendas(telefone: str, nicho) -> str:
     else:
         print("VENDAS: Parte 1 vazia em /admin/nichos")
         partes.append(SEM_PARTE1)
-    roteiro = obter_arquivo(nicho) if nicho else ""
-    if roteiro:
-        partes.append(f"\n\n=== SCRIPT DO NICHO ATUAL ({nicho}) — siga este script ===\n{roteiro}\n=== FIM DO SCRIPT DO NICHO ===\n")
-    cad = NI.nicho_do_arquivo(nicho)
-    if cad and (cad.get("parte3") or "").strip():
-        ficticio = cad.get("ficticio") or "o negocio de exemplo"
-        partes.append(f"\n\n=== PARTE 3: MANUAL DO ATENDIMENTO (use na demonstracao, como {ficticio}) ===\n"
-                      f"{NI.preencher(cad['parte3'], ficticio)}\n=== FIM DA PARTE 3 ===\n")
-    return ("".join(partes) + bloco_vendas(telefone, nicho) + bloco_primeiro_contato(telefone)
-            + bloco_area_livre(telefone, nicho) + bloco_prospeccao(telefone))
+    cad, _ = _textos_do_nicho(nicho)
+    ficticio = cad.get("ficticio") or "Clínica AGA"
+    roteiro = (obter_arquivo(nicho) if nicho else "") or cad.get("parte2") or ""
+    if roteiro.strip():
+        partes.append("\n\n=== PARTE 2: FLUXO DE PROSPECÇÃO ===\n"
+                      + roteiro.replace("[link]", link_contratar(telefone)) + "\n=== FIM DA PARTE 2 ===\n")
+    for campo, titulo in (("parte3", "MANUAL DO ATENDIMENTO"), ("parte3_demo", f"DEMONSTRAÇÃO, como {ficticio}")):
+        if (cad.get(campo) or "").strip():
+            partes.append(f"\n\n=== PARTE 3: {titulo} ===\n{NI.preencher(cad[campo], ficticio)}\n=== FIM ===\n")
+    return "".join(partes) + bloco_vendas(telefone, nicho) + bloco_primeiro_contato(telefone) + bloco_prospeccao(telefone)
 
 
 async def chamar_claude(telefone: str, mensagem_usuario: str) -> str:

@@ -34,12 +34,14 @@ def test_com_dia_e_sem_profissional_oferece_horarios_e_pergunta_qual_prefere(con
     assert "Qual prefere" in e
 
 
-def test_ordem_horario_nome_convenio_e_marcar(conf):
+def test_ordem_horario_nome_e_marcar_sem_exigir_pagamento(conf):
     b = dict(motivo="limpeza", profissional="Dra. Ana", quando="amanhã")
     assert "até 3 opções" in CL.proxima_etapa(est(**b), conf)
     b.update(horario="14h", horario_confirmado=True)
     assert "nome" in CL.proxima_etapa(est(**b), conf)
-    assert "particular ou por convênio" in CL.proxima_etapa(est(**b, nome="João"), conf)
+    assert "se ele tiver convênio" in CL.proxima_etapa(est(**b), conf)          # avisa, mas não é condição
+    assert "se ele tiver convênio" not in CL.proxima_etapa(est(**{**b, "profissional": "Dr. Fabio"}), conf)   # só particular
+    assert "marcar_consulta agora" in CL.proxima_etapa(est(**b, nome="João"), conf)
     assert "marcar_consulta agora" in CL.proxima_etapa(est(**b, nome="João", convenio="particular"), conf)
 
 

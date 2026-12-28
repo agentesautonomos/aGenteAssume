@@ -3,10 +3,11 @@ Prompt em 3 partes e cadastro de nichos (handoff do Francisco, 11/12/2026).
 
     Parte 1  Tom e diretriz geral      um texto global, igual para todos os nichos
     Parte 2  Fluxo de prospecção       por nicho (vale para o número de vendas)
-    Parte 3  Manual do atendimento     por nicho (atendimento das clínicas e demonstração)
+    Parte 3  Manual do atendimento     por nicho (atendimento das clínicas e número de vendas)
+    Parte 3  Demonstração              por nicho (ficha do negócio fictício; SÓ o número de vendas)
 
-Atendimento de um cliente  = Parte 1 + Parte 3 do nicho dele + ficha do negócio (clinicas.montar_prompt).
-Prospecção de um lead      = Parte 1 + Parte 2 + Parte 3 do nicho do lead (main.chamar_claude).
+Atendimento de um cliente  = Parte 1 + Parte 3 Manual do nicho dele + ficha do negócio (clinicas.montar_prompt).
+Prospecção de um lead      = Parte 1 + Parte 2 + Parte 3 Manual e Demonstração do nicho do lead (main.montar_prompt_vendas).
 
 Enquanto uma parte estiver vazia, o produto usa o texto que já existia (as regras escritas em
 clinicas.montar_prompt e o prompt principal de /admin/prompt). Assim nada muda até a equipe subir os textos.
@@ -40,7 +41,7 @@ CAMPOS = {
     "frase_proximo": ("Próximo passo do nicho", "consulta marcada"),
     "frase_fechamento": ("Fechamento do nicho", "E já deixa a consulta marcada."),
 }
-TEXTOS = ("parte2", "parte3", "perguntas_ativacao", "biblioteca", "isca", "perguntas_extras", "resposta_isca")
+TEXTOS = ("parte2", "parte3", "parte3_demo", "perguntas_ativacao", "biblioteca", "isca", "perguntas_extras", "resposta_isca")
 ASSINATURA = "A gente assume. Você só ganha."   # assinatura da marca (Parte 1): fecha o resumo semanal e a venda
 
 # Textos da prospecção (Parte 2) que mudam por nicho. Sem eles, o nicho usa os de dentistas.
@@ -163,13 +164,17 @@ def nicho_do_arquivo(nome_arquivo: str | None) -> dict | None:
     return n if n and R.sismember("cl:nichos", n["id"]) else None
 
 
-def parte3_do_atendimento(texto: str, ficticio: str = "") -> str:
-    """Parte 3 sem os capítulos que são da demonstração (ficha, perguntas respondidas e roteiro do negócio fictício).
-    O próprio manual diz que aqueles dados são de exemplo: numa clínica de verdade eles viravam preço dito a paciente.
-    O texto salvo não muda; só não vai para o assistente das clínicas. Capítulo = linha que começa com "## "."""
+def manual_do_atendimento(n: dict) -> str:
+    """Parte 3 que vai para as clínicas de verdade: só o Manual, inteiro. A Demonstração (campo parte3_demo) nunca vai.
+    Nicho que ainda tem as duas num arquivo só (sem parte3_demo): os capítulos da demonstração ficam de fora, senão
+    os preços de exemplo chegam aos pacientes."""
+    texto = (n.get("parte3") or "").strip()
+    if (n.get("parte3_demo") or "").strip():
+        return texto
+    ficticio = n.get("ficticio") or ""
     marca = re.compile(r"demonstra[çc]" + (f"|{re.escape(ficticio)}" if ficticio else ""), re.I)
     fica, dentro = [], True
-    for linha in (texto or "").split("\n"):
+    for linha in texto.split("\n"):
         if linha.startswith("## "):
             dentro = not marca.search(linha)
         if dentro:

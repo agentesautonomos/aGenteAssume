@@ -11,7 +11,8 @@ router = APIRouter()
 
 ROTULOS_TEXTOS = {
     "parte2": ("Parte 2: fluxo de prospecção (.txt)", "aga-bot-parte-2-fluxo-dentistas.txt"),
-    "parte3": ("Parte 3: manual do atendimento (.txt)", "aga-bot-parte-3-manual-dentistas.txt"),
+    "parte3": ("Parte 3 · Manual: clínicas de verdade e número de vendas (.txt)", "aga-bot-parte-3-manual-dentistas.txt"),
+    "parte3_demo": ("Parte 3 · Demonstração: só o número de vendas (.txt)", "aga-bot-parte-3-demonstracao-dentistas.txt"),
     "perguntas_ativacao": ("Perguntas da ativação (uma por linha, na ordem dos 7 temas)", ""),
     "isca": ("Isca da prospecção: a pergunta que o sistema manda no lugar de um cliente", ""),
     "perguntas_extras": ("Perguntas extras da isca (uma por linha, na ordem)", ""),
@@ -45,6 +46,7 @@ def admin_nichos(msg: str = "", admin: str = Depends(exigir_admin)):
         f"<tr><td><b><a href='/admin/nichos/{esc(n['id'])}'>{esc(n.get('nome') or n['id'])}</a></b></td>"
         f"<td>{'sim' if (n.get('parte2') or '').strip() else '<b>falta</b>'}</td>"
         f"<td>{'sim' if (n.get('parte3') or '').strip() else '<b>falta</b>'}</td>"
+        f"<td>{'sim' if (n.get('parte3_demo') or '').strip() else '<b>falta</b>'}</td>"
         f"<td>{len(_clinicas_do_nicho(n['id']))}</td></tr>" for n in NI.listar_nichos())
     aviso = f'<div class="aviso">{esc(msg)}</div>' if msg else ""
     corpo = f"""<p style="margin-bottom:12px"><a href="/admin/clinicas">Clínicas</a> · <a href="/admin/prompt">Prompt principal (vendas)</a></p>{aviso}
@@ -58,7 +60,7 @@ def admin_nichos(msg: str = "", admin: str = Depends(exigir_admin)):
       <div style="margin-top:10px"><button class="btn">Salvar Parte 1</button>
       {'<a class="btn sec" href="/admin/nichos/parte1/baixar">Baixar .txt</a>' if p1 else ''}</div></form>
     <div class="card"><h2>Nichos</h2>
-      <table><tr><th>Nicho</th><th>Parte 2</th><th>Parte 3</th><th>Clínicas</th></tr>{linhas}</table></div>
+      <table><tr><th>Nicho</th><th>Parte 2</th><th>Parte 3 · Manual</th><th>Parte 3 · Demonstração</th><th>Clínicas</th></tr>{linhas}</table></div>
     <form method="post" action="/admin/nichos/novo" class="card"><h2>Novo nicho</h2>
       <label>Nome do nicho, no plural</label><input type="text" name="nome" required placeholder="oficinas mecânicas">
       <div style="margin-top:10px"><button class="btn sec">Criar</button></div></form>"""
@@ -113,7 +115,7 @@ def admin_nicho(nid: str, msg: str = "", admin: str = Depends(exigir_admin)):
     corpo = f"""<p style="margin-bottom:12px"><a href="/admin/nichos">Nichos</a></p>{aviso}
     <form method="post" action="/admin/nichos/{esc(nid)}" enctype="multipart/form-data" class="card">
       <h2>{esc(n.get('nome') or nid)}</h2>
-      <p style="font-size:13px;color:var(--txt2)">Clínicas neste nicho: {cls}. Trocar a Parte 3 muda o atendimento de todas elas;
+      <p style="font-size:13px;color:var(--txt2)">Clínicas neste nicho: {cls}. Trocar a Parte 3 · Manual muda o atendimento de todas elas;
       a ficha de cada clínica (Configurações do painel) continua como está.
       A Parte 2 vira o script de prospecção do nicho (arquivo <code>nicho_{esc(nid)}</code>).</p>
       <div class="grid2">{campos}</div>{textos}

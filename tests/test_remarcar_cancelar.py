@@ -212,9 +212,9 @@ TUDO = {"profissional": "Dra. Ana", "horario": "17h", "nome": "Marcos", "conveni
 def test_falta_marcar_so_quando_esta_livre_e_tem_tudo(conf):
     def falta(agenda=(LIVRE,), **e):
         return CL.falta_marcar({**ctx_de(conf), "estado": {**TUDO, **e}}, list(agenda))
-    assert falta() == "marcar_consulta"
+    assert falta() == falta(convenio=None) == "marcar_consulta"      # forma de pagamento não é condição
     assert falta(horario="8h") == ""                      # não está na lista de livres
-    assert falta(nome=None) == falta(convenio=None) == falta(convenio="Amil") == falta(profissional="tanto faz") == ""
+    assert falta(nome=None) == falta(convenio="Amil") == falta(profissional="tanto faz") == ""
     assert falta(agenda=[LIVRE, "marcar_consulta({}) -> Consulta marcada"]) == ""
     assert falta(ja_marcado=True) == falta(mudanca="cancelar") == ""
     assert falta(mudanca="remarcar", horario="9h") == ""  # sem consulta para remarcar

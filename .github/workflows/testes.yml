@@ -23,7 +23,15 @@ on:
         type: string
         default: ""
       parte3:
-        description: "Parte 3 de dentistas em gzip+base64 (só existe no admin; vazio = roda sem ela)"
+        description: "Parte 3 · Manual de dentistas em gzip+base64 (só existe no admin; vazio = roda sem ela)"
+        type: string
+        default: ""
+      parte3_demo:
+        description: "Parte 3 · Demonstração de dentistas em gzip+base64"
+        type: string
+        default: ""
+      parte2:
+        description: "Parte 2 de dentistas em gzip+base64"
         type: string
         default: ""
 
@@ -49,18 +57,20 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt -r requirements-dev.txt
-      - name: Parte 3 enviada no disparo
+      - name: Partes 2 e 3 enviadas no disparo
         run: |
           python - <<'PY'
           import base64, gzip, json, os
-          v = (json.load(open(os.environ["GITHUB_EVENT_PATH"])).get("inputs") or {}).get("parte3") or ""
-          if v:
-              open(os.path.join(os.environ["RUNNER_TEMP"], "parte3.txt"), "wb").write(gzip.decompress(base64.b64decode(v)))
-          print("Parte 3:", "recebida" if v else "nao enviada")
+          dados = json.load(open(os.environ["GITHUB_EVENT_PATH"])).get("inputs") or {}
+          for campo in ("parte2", "parte3", "parte3_demo"):
+              v = dados.get(campo) or ""
+              if v:
+                  open(os.path.join(os.environ["RUNNER_TEMP"], campo + ".txt"), "wb").write(gzip.decompress(base64.b64decode(v)))
+              print(campo, "recebida" if v else "nao enviada")
           PY
       - name: Conversas
         env:
-          PARTE3_ARQUIVO: ${{ runner.temp }}/parte3.txt
+          PARTES_DIR: ${{ runner.temp }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CLINICA_MODEL: ${{ inputs.modelo }}
           REPETIR: ${{ inputs.repeticoes }}
