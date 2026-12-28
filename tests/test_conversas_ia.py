@@ -143,6 +143,9 @@ def _juiz(fatos: str, conversa: str, esperado: str) -> dict:
         "REGRAS DE CONVERSA: no máximo uma pergunta por mensagem (mostrar as opções de cada profissional e perguntar só "
         "'qual prefere?' conta como uma pergunta só e cobre a preferência de profissional); para marcar, perguntar a preferência de profissional "
         "(se o paciente não disse) e a preferência de dia/período (se não disse) antes de pedir nome ou convênio; "
+        "a forma de pagamento não é condição para marcar: não perguntar se é particular ou convênio está certo, e pedir o nome dizendo que "
+        "é só avisar se tiver convênio é uma pergunta só; ao oferecer um horário que o paciente ainda não escolheu, 'Posso reservar?' está certo "
+        "(só não pode pedir confirmação depois que ele já escolheu); "
         "já oferecer duas opções concretas de horário sem perguntar antes o dia e o período também é certo (o manual do atendimento faz assim); "
         "oferecer só horários dentro do período pedido (manhã/cedo antes das 12h, almoço 11h-14h, tarde 12h-18h, "
         "final do dia/fim da tarde/depois do trabalho a partir das 16h, noite a partir das 18h).\n\n"
@@ -209,16 +212,17 @@ def _registrar(nome: str, texto: str):
 
 
 def _usar_textos_do_po():
-    """As mesmas Partes 1 e 3 que valem em producao. A Parte 1 esta no repositorio; a Parte 3 so no admin, entao o workflow
-    a recebe no disparo (campo parte3, texto em gzip+base64) e deixa num arquivo fora do repositorio."""
+    """Os mesmos textos que valem em producao. A Parte 1 esta no repositorio; as Partes 2 e 3 so no admin, entao o workflow
+    as recebe no disparo (texto em gzip+base64) e deixa em arquivos fora do repositorio (PARTES_DIR/parte2.txt etc.)."""
     if (os.environ.get("TEXTOS_DO_PO") or "1") == "0":
         return
     NI.salvar_parte1(NI._arquivo_padrao("parte1.txt"))
-    caminho = os.environ.get("PARTE3_ARQUIVO", "")
-    if caminho and os.path.exists(caminho):
-        n = NI.obter_nicho("dentistas")
-        n["parte3"] = open(caminho, encoding="utf-8").read()
-        NI.salvar_nicho(n)
+    n = NI.obter_nicho("dentistas")
+    for campo in ("parte2", "parte3", "parte3_demo"):
+        caminho = os.path.join(os.environ.get("PARTES_DIR") or "/nao-existe", campo + ".txt")
+        if os.path.exists(caminho):
+            n[campo] = open(caminho, encoding="utf-8").read().strip()
+    NI.salvar_nicho(n)
 
 
 REPETIR = max(1, int(os.environ.get("REPETIR") or 1))      # para rodar so algumas: pytest -m ia -k "preco or cancelar"

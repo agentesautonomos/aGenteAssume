@@ -29,7 +29,7 @@ def m(monkeypatch):
     falso.set(main.PROMPT_KEY, "PROMPT ANTIGO AgenteLab ETAPA 5: peça nome completo e melhor horário")
     NI.salvar_parte1("TOM GERAL da {negócio}")
     n = NI.obter_nicho("dentistas")
-    n.update(parte2="FLUXO DENTISTAS", parte3="MANUAL da {negócio}. Modo demonstração")
+    n.update(parte2="FLUXO DENTISTAS. Resposta à opção 1: entre em [link].", parte3="MANUAL da {negócio}", parte3_demo="FICHA DE EXEMPLO R$ 900")
     NI.salvar_nicho(n)
     return main
 
@@ -49,7 +49,8 @@ def test_prompt_antigo_nao_entra_mais(m):
 
 def test_sem_saber_a_area_pergunta_qual_e_o_negocio(m):
     s = _system(m)
-    assert "ainda não sabe qual é o negócio" in s and "MANUAL da" not in s
+    assert "ainda não sabe qual é o negócio" in s and "etapa 0 da Parte 2" in s
+    assert "FLUXO DENTISTAS" in s and "FICHA DE EXEMPLO" in s      # sem nicho, a demonstração é com a Clínica AGA
 
 
 def test_dentista_recebe_as_tres_partes_na_ordem(m):
@@ -92,5 +93,17 @@ def test_falar_em_consulta_nao_vira_interessado(m):
 
 def test_dentista_que_chega_sozinho_ja_entra_no_nicho(m):
     s = _system(m, "Oi! Sou dentista e quero ver como a gente assume o WhatsApp da minha clínica.")
-    assert "MANUAL da Clínica AGA" in s and "você é a Clínica AGA" in s
+    assert "MANUAL da Clínica AGA" in s and "Você é a Clínica AGA" in s
     assert m._nicho_pelas_palavras("tenho uma oficina mecânica") is None
+
+
+def test_area_sem_nicho_cadastrado_usa_a_segunda_mensagem(m):
+    m.r.set(f"{m.LEAD_INFO_PREFIX}{TEL}", __import__("json").dumps({"nicho_texto": "oficina", "sem_script": True}))
+    s = _system(m)
+    assert "A área desta pessoa é oficina" in s and "Não pergunte a área" in s and "ainda não sabe" not in s
+
+
+def test_link_entra_no_texto_da_parte2(m):
+    s = _system(m)
+    assert f"entre em https://app.exemplo/entrar?tel={TEL}." in s and "[link]" not in s
+    assert "Resposta à opção 1" in s

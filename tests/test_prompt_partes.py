@@ -172,3 +172,25 @@ def test_clinica_sem_horario_cadastrado_nao_inventa_dia():
     p = []
     CL._ficha_e_regras(p, {"slug": "x"}, vazia, "X", False)
     assert any("Funcionamento: não cadastrado" in linha for linha in p)
+
+
+def test_demonstracao_tem_lugar_proprio_e_nunca_vai_para_a_clinica(conf):
+    NI.salvar_parte1("TOM")
+    n = NI.obter_nicho("dentistas")
+    n.update(parte3="## Parte 3: Demonstração à parte\nA consulta custa {valor da ficha}.", parte3_demo="## Ficha\nClareamento R$ 900")
+    NI.salvar_nicho(n)
+    p = CL.montar_prompt(CLINICA, conf)
+    assert "Demonstração à parte" in p                 # com o campo próprio, o manual vai inteiro, sem filtro por título
+    assert "R$ 900" not in p and "{valor da ficha}, escreva o preço" in p
+
+
+def test_campo_entre_chaves_nao_sai_para_o_paciente():
+    assert "{valor da ficha}" in CL.campo_sem_preencher("A consulta custa {valor da ficha}.")
+    assert not CL.campo_sem_preencher("A consulta custa R$ 150.")
+
+
+def test_oferta_pode_perguntar_se_reserva_e_sem_horario_nao(conf):
+    ok = "Tenho quinta 26/11 às 17h30. Posso reservar?"
+    assert not any("licença" in x for x in CL.revisar_resposta(ok, conf=conf)[1])
+    assert any("licença" in x for x in CL.revisar_resposta("Posso marcar para você?", conf=conf)[1])
+    assert any("licença" in x for x in CL.revisar_resposta("Tenho às 17h30. Posso verificar outro dia?", conf=conf)[1])

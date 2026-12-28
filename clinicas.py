@@ -741,7 +741,7 @@ def montar_prompt(c: dict, conf: dict) -> str:
     nome_ass = conf.get("nome_assistente") or f"assistente da {nome_cl}"
     parte1 = NI.obter_parte1().strip()
     nicho = NI.nicho_da_clinica(c)
-    parte3 = NI.parte3_do_atendimento(nicho.get("parte3") or "", nicho.get("ficticio") or "")
+    parte3 = NI.manual_do_atendimento(nicho)
     p = []
     if parte1:
         p += ["=== PARTE 1: TOM E DIRETRIZ GERAL ===", NI.preencher(parte1, nome_cl),
@@ -755,7 +755,8 @@ def montar_prompt(c: dict, conf: dict) -> str:
         p += ["", f"IMPORTANTE: os preços, nomes, endereços, convênios e horários que aparecem nos textos acima são só exemplos de como "
               f"escrever. Da {nome_cl} vale apenas o que está daqui para baixo e o que a agenda responder. Se o paciente perguntar algo "
               "que não está abaixo (preço, convênio, serviço, documento para levar), não responda pelo exemplo: diga que vai "
-              "confirmar com a equipe e encaminhe."]
+              "confirmar com a equipe e encaminhe. Onde o texto acima diz {valor da ficha}, escreva o preço que está abaixo; "
+              "se não houver preço abaixo, diga que vai confirmar. Nunca mande chaves { } ao paciente."]
     p += [
         "",
         "=== A CLÍNICA ===",
@@ -826,21 +827,22 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
         "Só depois ofereça as alternativas.",
         "Faça uma pergunta por vez: cada mensagem sua tem no máximo uma pergunta (um ponto de interrogação) e pede uma coisa só. "
         "Espere a resposta antes de pedir a próxima coisa. Isso vale também para pedidos sem ponto de interrogação: "
-        "quando oferecer horários, termine só com \"Qual prefere?\" e deixe nome e convênio para as mensagens seguintes, um de cada vez. "
+        "quando oferecer horários, termine só com \"Qual prefere?\" e deixe o nome para a mensagem seguinte. "
         "Não pergunte \"tudo bem?\" na saudação. Depois de oferecer opções de horário, pergunte só \"Qual prefere?\".",
         "Exemplos de primeira resposta: a \"quero marcar uma consulta\": \"Claro! Me conta, é para quê?\"; "
         "a \"estou com dor no ombro\": \"Poxa, sinto muito. Para ombro quem atende é o Dr. Marco. Qual dia e período fica melhor para você?\". "
         "Só isso: uma coisa por mensagem.",
         "Nunca pergunte se pode consultar a agenda (\"posso verificar?\", \"quer que eu veja os horários?\"): "
         "consulte e já responda com as opções, ou pergunte o dia e período se ainda não sabe. "
-        "Nunca peça confirmação para marcar (\"posso marcar?\", \"quer que eu marque?\"). Se o paciente pergunta se tem um horário "
-        "e já deu o nome e se é particular ou convênio, isso é um pedido para marcar: se o horário está livre, chame marcar_consulta "
+        "Quando o paciente já escolheu o horário, nunca peça confirmação para marcar (\"posso marcar?\", \"quer que eu marque?\"). "
+        "Se ele pergunta se tem um horário e já deu o nome, isso é um pedido para marcar: se o horário está livre, chame marcar_consulta "
         "e responda já confirmando (ex.: \"Pronto, Marcos! Marquei quinta 26/11 às 17h com a Dra. Ana, na Rua das Flores, 100.\").",
         "Para marcar consulta, descubra nesta ordem, pulando o que o paciente já disse: "
         "1) o que ele precisa (o motivo, ou onde é a dor), só quando ele ainda não escolheu o profissional e os profissionais "
         "atendem coisas diferentes (se ele já disse com quem quer marcar, não pergunte o motivo: vá para o dia e o período); "
         "2) o profissional: sugira quem atende aquilo; se mais de um atende, pergunte se tem preferência por algum; "
-        "3) o dia e o período que prefere; depois ofereça as opções de horário; só então 4) o nome; 5) se é particular ou convênio (qual).",
+        "3) o dia e o período que prefere; depois ofereça as opções de horário; só então 4) o nome completo e o convênio, se houver. "
+        "A forma de pagamento não é condição para marcar: não pergunte.",
         "Sugira só profissionais cujas especialidades cobrem o que o paciente precisa (dor, limpeza, avaliação = clínico geral; "
         "aparelho = ortodontia; implante = implante). Não diga que outro profissional \"também pode ver\" se a especialidade dele não cobre.",
         "Cumprimentar não é obrigatório. Se cumprimentar com bom dia/boa tarde/boa noite, use o do horário de agora "
@@ -887,18 +889,20 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
             "de preferência no dia e período que o paciente pediu. Se não houver, ofereça o mais próximo. "
             "Nunca responda só que \"tem horários\" ou \"posso ver outro dia?\": cite sempre as opções concretas "
             "(ex.: \"Amanhã, terça 24/11, tenho 14h ou 15h com a Dra. Ana, ou 16h com o Dr. Fabio. Qual prefere?\"). "
-            "Ofereça os horários antes de pedir nome ou convênio.",
+            "Ofereça os horários antes de pedir nome ou convênio. Se você oferece um horário só, que ele ainda não escolheu, a pergunta é "
+            "a própria oferta (ex.: \"Tenho quarta 26/11 às 17h30. Posso reservar?\").",
             "Se o dia pedido não tem atendimento (feriado, dia em que o profissional não atende, agenda cheia), "
             "consulte ver_horarios_livres a partir do dia seguinte e já ofereça as opções mais próximas.",
-            "Se o paciente já disse o profissional, o dia e a hora, e esse horário está livre, e você já sabe o nome dele "
-            "e se é particular ou convênio, marque direto com marcar_consulta na mesma resposta, sem perguntar mais nada. "
+            "Se o paciente já disse o profissional, o dia e a hora, e esse horário está livre, e você já sabe o nome dele, "
+            "marque direto com marcar_consulta na mesma resposta, sem perguntar mais nada. "
             "Pergunte o motivo só quando ele decide qual profissional atende (os profissionais fazem coisas diferentes); "
             "se o paciente contou, anote em observacao.",
             "Se o paciente perguntar por um convênio que não está na lista da clínica ou do profissional, comece dizendo "
             "com clareza que não atende esse convênio (nunca comece com \"claro\" ou \"sim\"), e ofereça particular. "
             "Você não atende ninguém: fale do profissional na terceira pessoa (\"o Dr. Fabio atende só particular\").",
-            "Antes de marcar, tenha o nome do paciente e saiba se é particular ou convênio (qual). "
-            "Se for convênio, confira se o profissional atende esse convênio (veja os convênios de cada um acima); "
+            "Para marcar bastam o horário e o nome completo, mais o convênio se houver. A forma de pagamento não é condição para marcar: "
+            "não pergunte se é particular nem como ele vai pagar, e não deixe de marcar por não saber. "
+            "Se o paciente disser que tem convênio, confira se o profissional atende esse convênio (veja os convênios de cada um acima); "
             "se não atender, diga isso e ofereça o mesmo profissional como particular, ou outro profissional da mesma especialidade "
             "que atenda o convênio. Particular não é convênio: não o liste entre os convênios. "
             "Quando o paciente escolher um dos horários, marque com marcar_consulta e só depois confirme para ele: "
@@ -922,17 +926,17 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
             p += [f"Para {', '.join(x['nome'] for x in outros)} ainda não há agenda aqui: anote o pedido como abaixo, "
                   "respeitando os dias e horários escritos para cada um (não sugira dia em que não atende).",
                   "Nesse caso, inclua no fim da sua mensagem, numa linha separada, exatamente:",
-                  "[AGENDAMENTO: nome do paciente | profissional ou especialidade | dia e horário desejado | particular ou convênio | observação]",
+                  "[AGENDAMENTO: nome do paciente | profissional ou especialidade | dia e horário desejado | convênio, se houver | observação]",
                   "Essa linha não aparece para o paciente."]
     p += [] if com_agenda else [
         "",
         "=== AGENDAMENTO ===",
         "Você ainda não tem acesso à agenda, então não confirme horário como certo. "
-        "Descubra o nome do paciente, o profissional ou a especialidade, o dia e período que prefere e se é particular ou convênio (qual). "
+        "Descubra o nome do paciente, o profissional ou a especialidade, o dia e período que prefere e o convênio, se houver (não pergunte a forma de pagamento). "
         "Só sugira um profissional para um dia em que ele atende, conforme as informações acima. "
         "Quando tiver isso, diga que vai passar o pedido para a recepção confirmar o horário, "
         "e inclua no fim da sua mensagem, numa linha separada, exatamente:",
-        "[AGENDAMENTO: nome do paciente | profissional ou especialidade | dia e horário desejado | particular ou convênio | observação]",
+        "[AGENDAMENTO: nome do paciente | profissional ou especialidade | dia e horário desejado | convênio, se houver | observação]",
         "Essa linha não aparece para o paciente.",
     ]
     p += [
@@ -1069,7 +1073,7 @@ def ferramentas_agenda(conf: dict) -> list:
              "data": {"type": "string", "description": "AAAA-MM-DD"},
              "hora": {"type": "string", "description": "HH:MM, um dos horários livres"},
              "nome_paciente": {"type": "string"},
-             "convenio": {"type": "string", "description": "Particular ou o nome do convênio"},
+             "convenio": {"type": "string", "description": "Opcional. Nome do convênio (ou particular), só se o paciente disse."},
              "observacao": {"type": "string", "description": "Opcional. Motivo ou observação, só se o paciente contou (não pergunte)."},
              "encaixe": {"type": "boolean", "description": "Só true para encaixe HOJE, fora da grade, quando o caso do paciente "
                                                             "cabe na regra de encaixe da clínica. Padrão false."}},
@@ -1391,6 +1395,7 @@ _RE_META = re.compile(r"(pela revis[ãa]o|revis[ãa]o (autom[áa]tica|interna)|n
 _RE_LICENCA = re.compile(r"\b(posso (?:te |lhe )?(marcar|remarcar|cancelar|desmarcar|agendar|verificar|ver|confirmar|consultar|oferecer|sugerir|passar)|quer que eu|deseja que eu|gostaria que eu)\b"
                          r"|\bj[áa] (?:marco|agendo|reservo|remarco|cancelo)\b(?:Dra?\.|[^.!?\n])*\?"
                          r"|\b(?:quer|deseja) (?:mesmo )?cancelar\b(?:Dra?\.|[^.!?\n])*\?|\btem certeza\b(?:Dra?\.|[^.!?\n])*\?", re.I)
+_RE_OFERTA = re.compile(r"\b(?:posso (?:te |lhe )?(?:marcar|agendar|reservar)|quer que eu (?:marque|agende|reserve))\b", re.I)
 _RE_NEGA_HORA = re.compile(r"\b(n[ãa]o (?:tenho|temos|tem|h[áa]|consigo|est[áa]|d[áa])|ocupad[oa]|indispon[íi]vel|s[óo] (?:tenho|temos|tem|h[áa]))\b", re.I)
 
 
@@ -1446,6 +1451,13 @@ def horario_sem_cadastro(resposta: str, conf: dict, ficha: str = "") -> str:
     return ""
 
 
+def campo_sem_preencher(resposta: str) -> str:
+    """"A consulta custa {valor da ficha}": campo do manual que a IA esqueceu de trocar."""
+    m = re.search(r"\{[^{}\n]*\}", resposta)
+    return "" if not m else (f"deixou o campo {m.group(0)} sem preencher: escreva o valor que está nas informações da clínica ou, se não "
+                             "houver, diga que vai confirmar com a equipe e inclua a linha [ENCAMINHAR: ...]")
+
+
 def confirmou_sem_fazer(resposta: str, ctx: dict, msgs: list) -> str:
     """A resposta diz que marcou, remarcou ou cancelou, mas nada mudou na agenda nesta resposta."""
     if not AG.profs_com_agenda(ctx["conf"]) or RE_ENC.search(resposta) or RE_AG.search(resposta):
@@ -1498,14 +1510,14 @@ def falta_marcar(ctx: dict, agenda: list) -> str:
             return ""
         falta = "remarcar_consulta"
     elif mudanca or e.get("fora_do_agendamento") or e.get("ja_marcado") or not (
-            _tem(e.get("nome")) and _tem(e.get("convenio")) and _tem(e.get("profissional"))):
+            _tem(e.get("nome")) and _tem(e.get("profissional"))):
         return ""
     else:
         falta = "marcar_consulta"
         prof = _prof_citado(e["profissional"], ctx["conf"])
         if not prof or not AG.tem_agenda(prof):
             return ""
-        if not re.search(r"particular", str(e["convenio"]), re.I):
+        if _tem(e.get("convenio")) and not re.search(r"particular", str(e["convenio"]), re.I):
             return ""        # convenio precisa ser conferido com o do profissional: quem decide e a IA
     hora = _hora_param(str(e["horario"]))
     vistos = [x.split(" -> ", 1)[-1] for x in agenda if x.startswith("ver_horarios_livres(")]
@@ -1645,7 +1657,8 @@ def revisar_resposta(texto: str, hoje=None, conf=None, hora=None, ja_marcadas=()
         problemas.append("fez mais de uma pergunta; deixe só uma")
     if "(" in fala or re.search(r"\bsobrenome\b", fala, re.I):
         problemas.append("copiou dados do cadastro (parênteses ou 'Sobrenome'); escreva como numa conversa")
-    if _RE_LICENCA.search(fala):
+    # "Tenho 17h30. Posso reservar?" e a propria oferta (Parte 1); sem horario na mensagem, e pedido de licenca
+    if _RE_LICENCA.search(_RE_OFERTA.sub("", fala) if _RE_HORA.search(fala) else fala):
         problemas.append("pediu licença ou confirmação (\"posso...\", \"quer que eu...\"); faça direto: consulte, ofereça ou marque")
     for frase in re.split(r"(?<!Dr\.)(?<!Dra\.)(?<=[.!?])\s+|\n", fala):
         if _RE_HORA.search(frase) and re.search(r"\b(hoje|amanh[ãa])\b", frase, re.I) and not _RE_DATA.search(frase):
@@ -1686,10 +1699,10 @@ ETAPAS = [
     ("horario", "o horário",
      "consulte a agenda (ver_horarios_livres) e ofereça até 3 opções concretas, com dia, data e hora; pergunte qual prefere"),
     ("nome", "o nome do paciente",
-     "pergunte o nome completo dele"),
-    ("convenio", "particular ou convênio",
-     "pergunte se é particular ou por convênio (e qual)"),
+     "peça o nome completo dele"),
 ]
+# para marcar bastam horario e nome completo, mais o convenio se houver (Parte 3): convenio e anotado, nunca exigido
+_JA_INFORMADO = [(c, rot) for c, rot, _ in ETAPAS] + [("convenio", "convênio")]
 
 
 def _texto_msg(m: dict) -> str:
@@ -1835,11 +1848,15 @@ def proxima_etapa(estado: dict, conf: dict) -> str:
             continue
         if campo == "horario" and _tem(estado.get("horario")) and not estado.get("horario_confirmado"):
             falta = (campo, f"consulte a agenda para o horário que ele pediu ({estado['horario']}): se estiver livre, siga "
-                            "(e se já tiver nome e particular/convênio, marque direto com marcar_consulta); se não estiver "
+                            "(e se já tiver o nome, marque direto com marcar_consulta); se não estiver "
                             "(ocupado, já passou, dia sem atendimento), diga isso e ofereça até 3 opções concretas, "
                             "com dia, data e hora; pergunte qual prefere")
             break
         if not _tem(estado.get(campo)):
+            aceitos = str((prof or {}).get("convenios") or conf.get("convenios") or "")
+            if campo == "nome" and not _tem(estado.get("convenio")) and re.sub(r"particular|[\W_]", "", aceitos, flags=re.I):
+                pedir += (" e, na mesma frase, diga que, se ele tiver convênio, é só avisar qual (não pergunte se é particular "
+                          "nem a forma de pagamento)")
             falta = (campo, pedir)
             break
     n = len(linhas) + 1
@@ -1856,7 +1873,7 @@ def proxima_etapa(estado: dict, conf: dict) -> str:
             pedir = ("consulte a agenda no dia e período que ele pediu e ofereça até 3 horários no total entre os profissionais "
                      "que atendem o caso dele; pergunte só \"Qual prefere?\"")
         linhas.append(f"{n}) Depois, {pedir}. Esta é a única pergunta da mensagem: não peça mais nada.")
-    ja = [f"{rot}: {estado[c]}" for c, rot, _ in ETAPAS if _tem(estado.get(c))]
+    ja = [f"{rot}: {estado[c]}" for c, rot in _JA_INFORMADO if _tem(estado.get(c))]
     return ("\n\nETAPA DESTA RESPOSTA (decidida pelo sistema; siga):\n" + "\n".join(linhas)
             + ("\nO paciente já informou: " + "; ".join(ja) + ". Não pergunte isso de novo." if ja else ""))
 
@@ -1947,7 +1964,7 @@ async def conversar_ia(system: str, msgs: list, ctx: dict, chave_tokens: str) ->
             final, problemas = revisar_resposta(final, conf=ctx.get("conf"), ja_marcadas=marcadas)
             rascunho = final
             ultima = _texto_msg(msgs_orig[-1]) if msgs_orig else ""
-            graves = [x for x in (confirmou_sem_fazer(final, ctx, msgs_orig), preco_sem_origem(final, ficha, msgs_orig),
+            graves = [x for x in (confirmou_sem_fazer(final, ctx, msgs_orig), preco_sem_origem(final, ficha, msgs_orig), campo_sem_preencher(final),
                                 horario_sem_cadastro(final, ctx.get("conf") or {}, ficha)) if x]
             if graves and revisoes >= 2:      # insistiu: melhor a equipe responder do que o paciente receber algo falso
                 print(f"CLINICA {ctx['slug']} resposta trocada por encaminhamento: {graves}")
@@ -1972,8 +1989,8 @@ async def conversar_ia(system: str, msgs: list, ctx: dict, chave_tokens: str) ->
                 ctx.setdefault("revisoes", []).append(problemas)
                 msgs.append({"role": "assistant", "content": resp.content and [_bloco_para_param(b) for b in resp.content] or final})
                 msgs.append({"role": "user", "content": "[nota interna do sistema, o paciente não vê isto] Sua última mensagem não pode ser "
-                             "enviada assim: " + "; ".join(problemas) + ". Corrija: se o paciente já deu o horário, o nome e se é particular ou "
-                             "convênio, chame marcar_consulta agora e confirme; se precisar, consulte a agenda de novo. Depois escreva "
+                             "enviada assim: " + "; ".join(problemas) + ". Corrija: se o paciente já deu o horário e o nome, "
+                             "chame marcar_consulta agora e confirme; se precisar, consulte a agenda de novo. Depois escreva "
                              "a mensagem inteira para o paciente, corrigida, mantendo o que estava certo (e as linhas "
                              "[AGENDAMENTO]/[ENCAMINHAR], se houver). Responda só com a mensagem para o paciente: não comente esta nota, "
                              "não fale de regras, revisão nem limite, e não peça desculpas nem diga que corrigiu: o paciente "

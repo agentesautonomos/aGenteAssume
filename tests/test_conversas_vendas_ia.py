@@ -11,7 +11,6 @@ import re
 import pytest
 import redis
 
-import nichos as NI
 from test_conversas_ia import EMOJI, REPETIR, _usar_textos_do_po
 
 pytestmark = [pytest.mark.ia, pytest.mark.skipif(not os.environ.get("ANTHROPIC_API_KEY"),
@@ -29,13 +28,6 @@ def vendas(ambiente, monkeypatch, request):
     main = importlib.reload(main)
     ambiente.set(main.PROMPT_KEY, "PROMPT ANTIGO: peça o nome completo e o melhor horário e responda sempre FORA DE USO.")
     _usar_textos_do_po()
-    n = NI.obter_nicho("dentistas")
-    n["parte2"] = "\n".join(["Fluxo de prospecção · Dentistas", "(o SISTEMA envia a isca, os ramos e a conversão)",
-                             "5. DEMONSTRAÇÃO CONTINUA: responda como a Clínica AGA, com os dados da Parte 3.",
-                             "6. CONVERSÃO: só quando a pessoa pedir para saber como funciona. Na opção 2, responda a dúvida "
-                             "e siga com \"Qual a sua próxima dúvida?\", sem repetir o menu."])
-    NI.salvar_nicho(n)
-
     def conversar(*mensagens):
         falas = []
         for texto in mensagens:
@@ -55,7 +47,8 @@ def test_responde_1_e_recebe_o_link(vendas):
     m.r.set(f"{m.PITCH_ENVIADO}{TEL}", "1")
     m.salvar_flow(f"{m.FLOW_PREFIX}{TEL}", {"fase": "fim", "nicho": "dentistas"})
     r, = vendas("1")
-    assert LINK in r and not PEDE_DADOS.search(r) and not EMOJI.search(r)
+    assert LINK in r and "3 minutinhos" in r and not EMOJI.search(r)
+    assert not re.search(r"(seu|teu) nome|e-mail|melhor (dia|hor[áa]rio)", r, re.I)
 
 
 def test_quer_contratar_sem_ter_visto_a_demonstracao(vendas):
@@ -78,8 +71,10 @@ def test_chega_sem_dizer_a_area(vendas):
 
 
 def test_outra_area(vendas):
-    r = vendas("Oi, tenho uma oficina mecânica. Como vocês funcionam?")
-    assert "Clínica AGA" not in r[0] and not PEDE_DADOS.search(r[0])
+    r = vendas("quero ver como funciona", "tenho uma oficina mecânica", "oi, quanto custa a consulta?")
+    assert "qual é o seu negócio" in r[0]
+    assert "exemplo pronto" in r[1] and "{" not in "".join(r)
+    assert "150" in r[2]
 
 
 def test_preco(vendas):
