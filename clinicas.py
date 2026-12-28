@@ -4582,7 +4582,7 @@ def html_admin_etapas() -> str:
 # pelo proprio WhatsApp (mandado pelo numero de vendas) e entra. Se ainda nao tem conta, ela e criada
 # com o que a gente ja sabe dele (nome da clinica, cidade, endereco, horario: vem da captacao).
 # Chaves: cl:codigo:{tel} (hash + tentativas, 10 min), cl:cod_pend:{token} -> tel, cl:tel_login:{tel} -> usuario
-WHATSAPP_VENDAS = so_digitos(os.environ.get("WHATSAPP_VENDAS", "5551992687358"))
+WHATSAPP_VENDAS = so_digitos(os.environ.get("WHATSAPP_VENDAS", "5551974005236"))
 CODIGO_MIN = 10
 CODIGO_TENTATIVAS = 5
 LEAD_CAMPOS = (("nome", "Clínica"), ("cidade", "Cidade"), ("endereco", "Endereço"), ("horario", "Horário"),

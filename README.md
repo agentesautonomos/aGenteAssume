@@ -331,7 +331,7 @@ Medição: `/admin/clinicas` mostra quantas clínicas entraram pelo WhatsApp, pa
 |----------|----------|
 | `EVOLUTION_URL`, `EVOLUTION_API_KEY` | Servidor da Evolution (o mesmo do número de vendas). Com elas, o número de quem paga nasce na Evolution |
 | `CLINICA_PROVEDOR` | `evolution` ou `zapi` para forçar onde criar o número (padrão: Evolution se configurada) |
-| `WHATSAPP_VENDAS` | Número de vendas para o link "Chamar no WhatsApp" (padrão 5551992687358) |
+| `WHATSAPP_VENDAS` | Número de vendas para o link "Chamar no WhatsApp" (padrão 5551974005236) |
 | `APP_URL` | Endereço do painel para o `[LINK_CONTRATAR]` (ex.: https://app.agenteassume.com.br) |
 
 O valor (mensalidade), a instalação e os dias por pagamento ficam em `/admin/clinicas` (card Plano).
