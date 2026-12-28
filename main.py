@@ -2,6 +2,7 @@ import os
 import io
 import asyncio
 import json
+import logging
 import re
 import secrets
 import httpx
@@ -23,17 +24,9 @@ REDIS_URL         = os.environ.get("REDIS_URL")
 ADMIN_USER        = os.environ.get("ADMIN_USER", "admin")
 ADMIN_PASS        = os.environ.get("ADMIN_PASS", "admin123")
 BASE_URL          = os.environ.get("BASE_URL", "https://SEU-DOMINIO.up.railway.app")
-AGENT_NAME        = os.environ.get("AGENT_NAME", "PrimeiraMente")
+AGENT_NAME        = os.environ.get("AGENT_NAME", "a gente assume")
 AGENT_MODEL       = os.environ.get("AGENT_MODEL", "claude-haiku-4-5-20251001")
 GROQ_API_KEY      = os.environ.get("GROQ_API_KEY")
-MP_ACCESS_TOKEN   = os.environ.get("MP_ACCESS_TOKEN")
-MP_PUBLIC_KEY     = os.environ.get("MP_PUBLIC_KEY")
-MP_PLAN_ID        = os.environ.get("MP_PLAN_ID", "bc34d81de9ba466b8d2693d1a134871c")
-LINK_PAGAMENTO    = os.environ.get("LINK_PAGAMENTO", "")  # link externo opcional
-
-AGENT_PROMPT_PADRAO = """Voce e um assistente prestativo e simpatico.
-Responda de forma clara, direta e em portugues.
-No WhatsApp, seja breve — uma ideia por mensagem, no maximo."""
 
 client   = Anthropic(api_key=ANTHROPIC_API_KEY)
 app      = FastAPI()
@@ -58,6 +51,25 @@ r = redis.from_url(REDIS_URL, decode_responses=True)
 import whatsapp_provedor as WA
 WA.usar_redis(r)
 
+
+# ============================================================
+# REGISTROS (logs): sem codigo de entrada nem chave
+# ============================================================
+_RE_SEGREDO_URL = re.compile(r"([?&](?:token|t|codigo)=)[^&\s]+|(/webhook/clinica/[^/\s]+/)[^/?\s]+")
+
+
+class SemSegredoNoLog(logging.Filter):
+    """O registro de acessos do servidor escreve o endereco inteiro: esconde a chave dos webhooks e o link do codigo."""
+    def filter(self, record):
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                _RE_SEGREDO_URL.sub(lambda m: (m.group(1) or m.group(2)) + "***", a) if isinstance(a, str) else a
+                for a in record.args)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(SemSegredoNoLog())
+
 # ============================================================
 # AUTENTICACAO ADMIN
 # ============================================================
@@ -77,12 +89,10 @@ def verificar_admin(credentials: HTTPBasicCredentials = Depends(security)):
 # ============================================================
 PROMPT_KEY = "config:agent_prompt"
 
-def obter_prompt() -> str:
-    prompt = r.get(PROMPT_KEY)
-    return prompt if prompt else AGENT_PROMPT_PADRAO
-
-def salvar_prompt(prompt: str):
-    r.set(PROMPT_KEY, prompt)
+def prompt_antigo() -> str:
+    """Prompt principal de antes das 3 partes do Francisco. Fora de uso desde 28/12/2026: ninguem responde com ele.
+    Fica guardado so para consulta em /admin/prompt."""
+    return r.get(PROMPT_KEY) or ""
 
 # ============================================================
 # ARQUIVOS DE REFERENCIA
@@ -187,18 +197,6 @@ def listar_agendamentos(apenas_futuros: bool = False) -> list:
         resultado.append(dados)
     return sorted(resultado, key=lambda x: (x.get("data",""), x.get("hora","")))
 
-def horario_disponivel(data: str, hora: str) -> bool:
-    """Verifica se horario esta livre (sem agendamento confirmado e sem bloqueio)."""
-    ag_id = criar_agendamento_id(data, hora)
-    ag = obter_agendamento(ag_id)
-    if ag and ag.get("status") in ("confirmado", "pendente"):
-        return False
-    if r.get(f"{BLOQUEIO_PREFIX}{data}_{hora}"):
-        return False
-    if r.get(f"{BLOQUEIO_PREFIX}{data}_dia"):
-        return False
-    return True
-
 def bloquear_horario(data: str, hora: str):
     r.set(f"{BLOQUEIO_PREFIX}{data}_{hora}", "1")
 
@@ -210,43 +208,6 @@ def bloquear_dia(data: str):
 
 def desbloquear_dia(data: str):
     r.delete(f"{BLOQUEIO_PREFIX}{data}_dia")
-
-def eh_dia_bloqueado(data: str) -> bool:
-    return bool(r.get(f"{BLOQUEIO_PREFIX}{data}_dia"))
-
-def obter_slots_disponiveis(data: str) -> list:
-    """Retorna lista de horarios disponiveis para uma data."""
-    config = obter_config_agenda()
-    horarios = config.get("horarios", HORARIOS_PADRAO)
-    try:
-        dt = datetime.strptime(data, "%Y-%m-%d")
-        if dt.weekday() not in config.get("dias_uteis", DIAS_SEMANA_UTEIS):
-            return []
-        if dt.date() < datetime.now().date():
-            return []
-    except Exception:
-        return []
-    if eh_dia_bloqueado(data):
-        return []
-    return [h for h in horarios if horario_disponivel(data, h)]
-
-def gerar_proximas_datas(dias: int = 30) -> list:
-    """Gera lista de datas com slots disponíveis nos proximos N dias."""
-    config = obter_config_agenda()
-    dias_uteis = config.get("dias_uteis", DIAS_SEMANA_UTEIS)
-    resultado = []
-    hoje = datetime.now().date()
-    for i in range(1, dias + 1):
-        data = hoje + timedelta(days=i)
-        if data.weekday() not in dias_uteis:
-            continue
-        data_str = data.strftime("%Y-%m-%d")
-        slots = obter_slots_disponiveis(data_str)
-        if slots:
-            resultado.append({"data": data_str, "slots": slots,
-                              "dia_semana": ["Seg","Ter","Qua","Qui","Sex","Sab","Dom"][data.weekday()],
-                              "data_br": data.strftime("%d/%m/%Y")})
-    return resultado
 
 def obter_assinatura(telefone: str) -> dict:
     dados = r.get(f"{ASSINATURA_PREFIX}{telefone}")
@@ -278,15 +239,6 @@ def listar_assinaturas() -> list:
         dados = json.loads(r.get(chave) or "{}")
         resultado.append(dados)
     return resultado
-
-def registrar_interesse_consulta(telefone: str, nome: str):
-    dados = {
-        "telefone": telefone,
-        "nome": nome,
-        "data": datetime.now().strftime("%d/%m/%Y %H:%M"),
-        "atendido": False
-    }
-    r.set(f"{CONSULTA_PREFIX}{telefone}", json.dumps(dados))
 
 def listar_consultas() -> list:
     chaves = r.keys(f"{CONSULTA_PREFIX}*")
@@ -456,18 +408,23 @@ def obter_oi_texto(nid: str | None = None) -> str:
     return NI.textos_prospeccao(nid)["isca"]
 
 
-def nicho_do_lead(lead: dict) -> str:
-    """Id do nicho cadastrado que bate com o nicho digitado na importacao (sem IA). Sem acerto: dentistas."""
+def _nicho_pelas_palavras(texto: str) -> str | None:
+    """Arquivo do nicho cujo nome aparece no texto ("sou dentista" -> nicho_dentistas), sem gastar IA."""
     import nichos as NI
     def palavras(t):
         return {w.rstrip("s") for w in re.sub(r"[^a-z0-9]+", " ", _sem_acento(t or "")).split() if len(w) >= 4}
-    alvo = palavras(lead.get("nicho_texto"))
-    if alvo:
-        for nome in listar_nichos_disponiveis():
-            nid = nome[len(NICHO_ARQUIVO_PREFIX):]
-            if alvo & (palavras(nid) | palavras((NI.obter_nicho(nid) or {}).get("nome"))):
-                return nid
-    return NI.NICHO_PADRAO
+    alvo = palavras(texto)
+    achados = [nome for nome in (listar_nichos_disponiveis() if alvo else {})
+               if alvo & (palavras(nome[len(NICHO_ARQUIVO_PREFIX):])
+                          | palavras((NI.obter_nicho(nome[len(NICHO_ARQUIVO_PREFIX):]) or {}).get("nome")))]
+    return achados[0] if achados else None
+
+
+def nicho_do_lead(lead: dict) -> str:
+    """Id do nicho cadastrado que bate com o nicho digitado na importacao (sem IA). Sem acerto: dentistas."""
+    import nichos as NI
+    nome = _nicho_pelas_palavras(lead.get("nicho_texto") or "")
+    return nome[len(NICHO_ARQUIVO_PREFIX):] if nome else NI.NICHO_PADRAO
 
 
 def _tp(fl: dict | None) -> dict:
@@ -1104,8 +1061,8 @@ def bloco_area_livre(telefone: str, nicho) -> str:
     if not area or not info.get("sem_script"):
         return ""
     return (f"\n\n=== AREA DA PESSOA (SEM SCRIPT PRONTO) ===\n"
-            f"A area dela e: {area}. NAO pergunte a area. Conduza a simulacao improvisada da ETAPA 3, item B, "
-            "e depois a ETAPA 4 completa.\n=== FIM ===\n")
+            f"A area dela e: {area}. NAO pergunte a area. Se ela quiser ver como funciona, faca a demonstracao com um "
+            "negocio ficticio dessa area, com o nome AGA (Parte 1), avisando que os dados sao de exemplo.\n=== FIM ===\n")
 
 
 def bloco_primeiro_contato(telefone: str) -> str:
@@ -1134,16 +1091,17 @@ def bloco_primeiro_contato(telefone: str) -> str:
         area = nicho[len(NICHO_ARQUIVO_PREFIX):].replace("_", " ") if nicho.startswith(NICHO_ARQUIVO_PREFIX) else nicho
         linhas.append(
             f"Voce JA SABE a area dela ({area}): NAO pergunte a area. Nesta primeira resposta, em uma unica mensagem: "
-            "(1) a frase sobre a demora, se houver; (2) chame pelo nome, se souber; (3) apresente-se em 1 frase como AgenteLab, "
-            "que cria assistentes de WhatsApp; (4) emende a MENSAGEM 1 do SCRIPT DO NICHO ATUAL (que avisa da simulacao e ja "
+            "(1) a frase sobre a demora, se houver; (2) chame pelo nome, se souber; (3) apresente-se em 1 frase como A Gente Assume; "
+            "(4) emende a MENSAGEM 1 do SCRIPT DO NICHO ATUAL (que avisa da simulacao e ja "
             "comeca o atendimento). Maximo 6 linhas.")
     elif (pend.get("nicho_texto") or "").strip():
         linhas.append(
             f"Voce JA SABE a area dela: {pend['nicho_texto']} (nao ha script pronto). NAO pergunte a area. "
             "Nesta primeira resposta, em uma unica mensagem: (1) a frase sobre a demora, se houver; (2) chame pelo nome, se souber; "
-            "(3) apresente-se em 1 frase como AgenteLab; (4) emende a MENSAGEM 1 da simulacao improvisada (ETAPA 3, item B). Maximo 6 linhas.")
+            "(3) apresente-se em 1 frase como A Gente Assume; (4) avise que vai atender como um negocio ficticio da area dela, com o nome AGA e "
+            "dados de exemplo, e convide a mandar a primeira mensagem como cliente. Maximo 6 linhas.")
     else:
-        linhas.append("Em seguida, na mesma mensagem, apresente-se e pergunte a area de atuacao (ETAPA 1). Maximo 5 linhas.")
+        linhas.append("Em seguida, na mesma mensagem, apresente-se e pergunte qual e o negocio dela. Maximo 5 linhas.")
     linhas.append("Isso vale SO nesta primeira resposta: depois nao volte a falar da demora nem se reapresente.")
     linhas.append("=== FIM DO PRIMEIRO CONTATO ===\n")
     return "\n".join(linhas)
@@ -1315,7 +1273,7 @@ def base_html(titulo: str, conteudo: str, pagina_ativa: str = "") -> str:
         "assinaturas": ("Assinaturas", "/admin/assinaturas"),
         "agenda":      ("Agenda",      "/admin/agenda"),
         "consultas":   ("Consultas",   "/admin/consultas"),
-        "prompt":      ("Prompt",      "/admin/prompt"),
+        "prompt":      ("Prompt antigo", "/admin/prompt"),
         "arquivos":    ("Arquivos",    "/admin/arquivos"),
         "whatsapp":    ("WhatsApp",    "/admin/whatsapp"),
     }
@@ -1354,25 +1312,76 @@ async def enviar_whatsapp(telefone: str, mensagem: str):
     return await WA.enviar_texto(telefone, mensagem)
 
 
-def obter_link_pagamento(telefone: str) -> str:
-    """Gera link de pagamento do Mercado Pago com telefone como referencia."""
-    if LINK_PAGAMENTO:
-        return LINK_PAGAMENTO
-    # Link direto para o plano MP com referencia do usuario
-    return f"https://www.mercadopago.com.br/subscriptions/checkout?preapproval_plan_id={MP_PLAN_ID}&back_url={BASE_URL}/pagamento/obrigado&external_reference={telefone}"
+# Se alguem apagar a Parte 1 no admin, o numero de vendas nao fica sem instrucao nenhuma.
+SEM_PARTE1 = ("Você fala como A Gente Assume, que cuida do WhatsApp de pequenos negócios. Escreva em português do Brasil, com "
+              "mensagens curtas, uma pergunta por vez e sem emoji. Nunca invente informação: se não souber, diga que vai confirmar.")
+
+
+def bloco_vendas(telefone: str, nicho) -> str:
+    """O que so o sistema sabe do numero de vendas: quem escreve aqui, o link para contratar e o que ja foi enviado.
+    O jeito de falar, o preco e as respostas estao nas Partes 1, 2 e 3 (textos do Francisco)."""
+    linhas = [
+        "\n\n=== NESTE NÚMERO (instruções do sistema) ===",
+        "Este é o WhatsApp da própria A Gente Assume. Quem escreve é dono ou equipe de um negócio que está conhecendo a gente. "
+        "Seu papel aqui é \"A Gente Assume\" (Parte 1); você só vira o negócio fictício durante a demonstração.",
+        "A Parte 2 é a sequência de quando a gente procura o negócio, e o SISTEMA envia a isca e as mensagens dos ramos. "
+        "Se a pessoa chegou por conta própria, não mande nada disso.",
+    ]
+    ficticio = ""
+    if nicho:
+        import nichos as NI
+        ficticio = (NI.nicho_do_arquivo(nicho) or {}).get("ficticio") or ""
+    if ficticio:
+        linhas.append(f"DEMONSTRAÇÃO: quando a pessoa pedir para ver, a sua próxima mensagem já é a abertura do \"Modo demonstração\" da "
+                      f"Parte 3: avise que a partir de agora você é a {ficticio}, com dados de exemplo, e peça para ela mandar a primeira "
+                      f"mensagem como cliente. Dali em diante, responda como a {ficticio}, com a ficha da Parte 3, até ela pedir para parar. "
+                      "Durante a demonstração, pergunta de preço é sobre a consulta ou o serviço do exemplo, não sobre a mensalidade.")
+    elif not nicho and not (obter_lead_info(telefone).get("nicho_texto") or "").strip():
+        linhas.append("Você ainda não sabe qual é o negócio desta pessoa. Se ela só cumprimentou, cumprimente. Se perguntou algo, "
+                      "responda e termine perguntando qual é o negócio dela. Só comece a demonstração depois de saber.")
+    linhas.append("Não pergunte o nome do negócio, o nome da pessoa nem as dificuldades dela, e não comece a ativação (as 7 confirmações) "
+                  "por aqui: isso acontece depois que ela entra pelo link.")
+    linhas += [
+        "CONTRATAR: quando a pessoa disser que quer contratar, ou responder 1 depois das opções, mande na mesma hora este link, "
+        "sem oferecer demonstração antes e sem perguntar nada: "
+        f"{link_contratar(telefone)} . Nele ela entra com o próprio WhatsApp, paga e conecta. Não peça nome, e-mail, telefone "
+        "nem horário: não existe reunião, ligação nem visita para contratar.",
+        f"Preço de hoje, para quando perguntarem: {texto_preco()}. Se outro texto disser outro valor, vale este.",
+    ]
+    if r.get(f"{PITCH_ENVIADO}{telefone}"):
+        linhas.append("A mensagem de conversão com as opções 1 e 2 já foi enviada: não repita.")
+    else:
+        linhas.append("FIM DA DEMONSTRAÇÃO: quando a pessoa pedir para parar ou para saber como funciona, escreva só "
+                      f"\"Essa foi a {ficticio or 'demonstração'} atendendo.\" e termine com [CONVERSAO], sem explicar o serviço nessa "
+                      "mensagem: o SISTEMA manda logo depois a mensagem de conversão com as opções 1 e 2.")
+    return "\n".join(linhas) + "\n=== FIM ===\n"
+
+
+def montar_prompt_vendas(telefone: str, nicho) -> str:
+    """Prompt do numero de vendas: Parte 1 + Parte 2 e Parte 3 do nicho + instrucoes do sistema.
+    O prompt principal antigo (/admin/prompt) nao entra mais."""
+    import nichos as NI
+    partes = []
+    parte1 = NI.obter_parte1().strip()
+    if parte1:
+        partes.append("=== PARTE 1: TOM E DIRETRIZ GERAL ===\n"
+                      + NI.preencher(injetar_arquivos_no_prompt(parte1), "A Gente Assume") + "\n=== FIM DA PARTE 1 ===\n")
+    else:
+        print("VENDAS: Parte 1 vazia em /admin/nichos")
+        partes.append(SEM_PARTE1)
+    roteiro = obter_arquivo(nicho) if nicho else ""
+    if roteiro:
+        partes.append(f"\n\n=== SCRIPT DO NICHO ATUAL ({nicho}) — siga este script ===\n{roteiro}\n=== FIM DO SCRIPT DO NICHO ===\n")
+    cad = NI.nicho_do_arquivo(nicho)
+    if cad and (cad.get("parte3") or "").strip():
+        ficticio = cad.get("ficticio") or "o negocio de exemplo"
+        partes.append(f"\n\n=== PARTE 3: MANUAL DO ATENDIMENTO (use na demonstracao, como {ficticio}) ===\n"
+                      f"{NI.preencher(cad['parte3'], ficticio)}\n=== FIM DA PARTE 3 ===\n")
+    return ("".join(partes) + bloco_vendas(telefone, nicho) + bloco_primeiro_contato(telefone)
+            + bloco_area_livre(telefone, nicho) + bloco_prospeccao(telefone))
 
 
 async def chamar_claude(telefone: str, mensagem_usuario: str) -> str:
-    # Detecta interesse em consulta na mensagem
-    palavras_consulta = ["consulta", "agendar", "teleconsulta", "atendimento", "marcar"]
-    if any(p in mensagem_usuario.lower() for p in palavras_consulta):
-        # Verifica se ja tem nome registrado para consulta
-        dados_consulta = r.get(f"{CONSULTA_PREFIX}{telefone}")
-        if not dados_consulta:
-            # Registra com nome desconhecido por enquanto, sera atualizado
-            registrar_interesse_consulta(telefone, "Nome nao informado")
-            print(f"INTERESSE CONSULTA registrado: {telefone}")
-
     processar_retorno_lead(telefone)
 
     salvar_mensagem(telefone, "user", mensagem_usuario)
@@ -1382,25 +1391,6 @@ async def chamar_claude(telefone: str, mensagem_usuario: str) -> str:
     hoje       = _agora_br.strftime("%d/%m/%Y") + " " + _agora_br.strftime("%H:%M") + " (horario de Brasilia)"
     dia_semana = ["segunda-feira","terca-feira","quarta-feira","quinta-feira",
                   "sexta-feira","sabado","domingo"][_agora_br.weekday()]
-
-    # Injeta status de assinatura no prompt
-    status_usuario = "PREMIUM" if eh_premium(telefone) else "FREEMIUM"
-    link_pg = obter_link_pagamento(telefone)
-
-    prompt_base = injetar_arquivos_no_prompt(obter_prompt())
-    prompt_base = prompt_base.replace("{STATUS}", status_usuario)
-    prompt_base = prompt_base.replace("[LINK_PAGAMENTO]", link_pg)
-    # [LINK_CONTRATAR]: o lead entra no painel com o proprio numero (codigo no WhatsApp), paga e conecta
-    _app = (os.environ.get("APP_URL") or BASE_URL).rstrip("/")
-    prompt_base = prompt_base.replace("[LINK_CONTRATAR]", f"{_app}/entrar?tel={re.sub(r'[^0-9]', '', telefone)}")
-
-    # {CONSUMO}: quanto esta conversa ja custou (ate a mensagem anterior)
-    tk_user = obter_tokens(telefone)
-    if tk_user["total"] > 0:
-        consumo_txt = f"{fmt_brl(tk_user['custo_brl'])} ({fmt_tokens(tk_user['total'])} tokens)"
-    else:
-        consumo_txt = "menos de 1 centavo"
-    prompt_base = prompt_base.replace("{CONSUMO}", consumo_txt)
 
     # Nicho: descobre uma vez, guarda, e carrega SOMENTE o arquivo desse nicho
     nicho = obter_nicho(telefone)
@@ -1413,7 +1403,7 @@ async def chamar_claude(telefone: str, mensagem_usuario: str) -> str:
                 r.set(f"{LEAD_INFO_PREFIX}{telefone}", json.dumps(_info))
         if not nicho and not _info.get("sem_script"):
             try:
-                nicho = classificar_nicho(telefone, mensagem_usuario)
+                nicho = _nicho_pelas_palavras(mensagem_usuario) or classificar_nicho(telefone, mensagem_usuario)
             except Exception as e:
                 print(f"ERRO ao classificar nicho: {e}")
                 nicho = None
@@ -1421,29 +1411,8 @@ async def chamar_claude(telefone: str, mensagem_usuario: str) -> str:
             salvar_nicho(telefone, nicho)
             print(f"NICHO de {telefone}: {nicho}")
 
-    bloco_nicho = ""
-    if nicho:
-        conteudo_nicho = obter_arquivo(nicho)
-        if conteudo_nicho:
-            bloco_nicho = (f"\n\n=== SCRIPT DO NICHO ATUAL ({nicho}) — siga este script ===\n"
-                           f"{conteudo_nicho}\n=== FIM DO SCRIPT DO NICHO ===\n")
-
-    # Prompt em 3 partes (nichos.py): Parte 1 global antes de tudo; Parte 2 = arquivo do nicho (acima);
-    # Parte 3 do nicho para a demonstracao, com o negocio ficticio. Partes vazias: nada muda.
-    import nichos as NI
-    _parte1 = NI.obter_parte1().strip()
-    if _parte1:
-        prompt_base = ("=== PARTE 1: TOM E DIRETRIZ GERAL ===\n" + NI.preencher(_parte1, "A Gente Assume")
-                       + "\n=== FIM DA PARTE 1 ===\n\n" + prompt_base)
-    _cad = NI.nicho_do_arquivo(nicho)
-    if _cad and (_cad.get("parte3") or "").strip():
-        _fic = _cad.get("ficticio") or "o negocio de exemplo"
-        bloco_nicho += (f"\n\n=== PARTE 3: MANUAL DO ATENDIMENTO (use na demonstracao, como {_fic}) ===\n"
-                        f"{NI.preencher(_cad['parte3'], _fic)}\n=== FIM DA PARTE 3 ===\n")
-
+    system = montar_prompt_vendas(telefone, nicho) + f"\n\nDATA ATUAL: {dia_semana}, {hoje}"
     prefixo_demora = frase_demora(telefone)
-    bloco_contato = bloco_primeiro_contato(telefone) + bloco_area_livre(telefone, nicho) + bloco_prospeccao(telefone)
-    system = prompt_base + bloco_nicho + bloco_contato + f"\n\nDATA ATUAL: {dia_semana}, {hoje}\nSTATUS DO USUARIO: {status_usuario}\nLINK DE PAGAMENTO: {link_pg}"
 
     resposta = client.messages.create(
         model=AGENT_MODEL,
@@ -1454,7 +1423,9 @@ async def chamar_claude(telefone: str, mensagem_usuario: str) -> str:
     registrar_tokens(telefone, resposta.usage)
     r.delete(f"{CONTATO_PEND_PREFIX}{telefone}")
 
-    texto_bot = resposta.content[0].text
+    texto_bot = re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", r"*\1*", resposta.content[0].text)     # negrito do WhatsApp
+    from clinicas import sem_emoji
+    texto_bot = sem_emoji(texto_bot)       # Parte 1: sem emoji. O 😉 da conversao entra depois, pelo sistema
     partes = ([prefixo_demora] if prefixo_demora else []) + [texto_bot]
     pitch = pitch_final_se_acabou(telefone, texto_bot)
     _chave_fl, _fl = obter_flow(telefone)
@@ -1476,11 +1447,6 @@ async def chamar_claude(telefone: str, mensagem_usuario: str) -> str:
     texto_resposta = "\n\n".join(partes)          # o que fica no historico
     salvar_mensagem(telefone, "assistant", texto_resposta)
 
-    # Detecta se o bot mencionou interesse em consulta na resposta
-    if "registrar seu interesse" in texto_resposta.lower() or "vou registrar" in texto_resposta.lower():
-        # Tenta extrair nome da ultima mensagem do usuario
-        registrar_interesse_consulta(telefone, mensagem_usuario[:50])
-
     return SEP_MSG.join(partes)                    # o que sai no WhatsApp (mensagens separadas)
 
 # ============================================================
@@ -1490,370 +1456,6 @@ async def chamar_claude(telefone: str, mensagem_usuario: str) -> str:
 @app.get("/")
 def status():
     return {"status": f"{AGENT_NAME} online"}
-
-
-@app.get("/pagamento", response_class=HTMLResponse)
-async def pagina_pagamento(ref: str = ""):
-    """Pagina de pagamento com link para o plano MP."""
-    telefone = ref or "visitante"
-    link = obter_link_pagamento(telefone)
-    return HTMLResponse(f"""<!DOCTYPE html>
-<html lang="pt-br">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Assinar PrimeiraMente Premium</title>
-    <style>
-        * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-        body {{ font-family: Arial, sans-serif; background: #f0f9ff; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 20px; }}
-        .card {{ background: white; border-radius: 16px; padding: 40px; max-width: 460px; width: 100%; box-shadow: 0 4px 24px rgba(0,0,0,0.10); text-align: center; }}
-        .emoji {{ font-size: 48px; margin-bottom: 16px; }}
-        h1 {{ font-size: 22px; color: #1a1a2e; margin-bottom: 8px; }}
-        p {{ font-size: 15px; color: #555; margin-bottom: 24px; line-height: 1.6; }}
-        .preco {{ font-size: 36px; font-weight: bold; color: #4f46e5; margin-bottom: 8px; }}
-        .preco span {{ font-size: 16px; color: #888; font-weight: normal; }}
-        ul {{ text-align: left; margin: 16px 0 28px; padding: 0 8px; list-style: none; }}
-        ul li {{ padding: 6px 0; font-size: 14px; color: #444; }}
-        ul li::before {{ content: "✓ "; color: #16a34a; font-weight: bold; }}
-        .btn {{ display: block; background: #4f46e5; color: white; padding: 16px; border-radius: 10px; font-size: 16px; font-weight: bold; text-decoration: none; }}
-        .btn:hover {{ background: #4338ca; }}
-        .seguro {{ font-size: 12px; color: #aaa; margin-top: 16px; }}
-    </style>
-</head>
-<body>
-    <div class="card">
-        <div class="emoji">🧠</div>
-        <h1>PrimeiraMente Premium</h1>
-        <p>Orientacao especializada em psiquiatria infantil para pais que querem entender e ajudar seus filhos de verdade.</p>
-        <div class="preco">R$ 29,90 <span>/ mes</span></div>
-        <ul>
-            <li>Orientacao personalizada por comportamento</li>
-            <li>Identificacao de sinais de TDAH e TEA</li>
-            <li>Estrategias praticas baseadas em ciencia</li>
-            <li>Como se preparar para consultas medicas</li>
-            <li>Acesso ilimitado 24h pelo WhatsApp</li>
-        </ul>
-        <a href="{link}" class="btn">Assinar agora — R$ 29,90/mes</a>
-        <p class="seguro">🔒 Pagamento seguro via Mercado Pago. Cancele quando quiser.</p>
-    </div>
-</body>
-</html>""")
-
-
-@app.get("/pagamento/obrigado", response_class=HTMLResponse)
-async def pagamento_obrigado(external_reference: str = "", collection_status: str = ""):
-    """Pagina de retorno apos pagamento no MP."""
-    if collection_status == "approved" and external_reference:
-        dados = {
-            "telefone": external_reference,
-            "status": "ativo",
-            "plano": "premium",
-            "origem": "mercadopago_retorno",
-            "data_inicio": datetime.now().isoformat(),
-            "expira": (datetime.now() + timedelta(days=35)).isoformat()
-        }
-        salvar_assinatura(external_reference, dados)
-        if obter_funil(external_reference):
-            mudar_status(external_reference, "pagou", "Mercado Pago")
-        await enviar_whatsapp(external_reference,
-            "Seu acesso Premium esta ativo! 🎉\n\nBem-vindo ao PrimeiraMente Premium. Pode me contar agora o que esta acontecendo com seu filho — estou aqui para ajudar com orientacoes completas 🧠💙")
-
-    return HTMLResponse("""<!DOCTYPE html>
-<html lang="pt-br">
-<head>
-    <meta charset="UTF-8">
-    <title>Pagamento confirmado</title>
-    <style>
-        body { font-family: Arial, sans-serif; background: #f0fdf4; display: flex; align-items: center; justify-content: center; min-height: 100vh; }
-        .card { background: white; border-radius: 16px; padding: 40px; max-width: 400px; text-align: center; box-shadow: 0 4px 24px rgba(0,0,0,0.08); }
-        .emoji { font-size: 56px; margin-bottom: 16px; }
-        h1 { color: #16a34a; margin-bottom: 12px; }
-        p { color: #555; line-height: 1.6; }
-    </style>
-</head>
-<body>
-    <div class="card">
-        <div class="emoji">🎉</div>
-        <h1>Pagamento confirmado!</h1>
-        <p>Seu acesso Premium ja esta ativo.<br>Volte ao WhatsApp — seu assistente esta te esperando!</p>
-    </div>
-</body>
-</html>""")
-
-
-# ============================================================
-# PAGINA PUBLICA — AGENDAMENTO DE CONSULTA
-# ============================================================
-
-@app.get("/consulta", response_class=HTMLResponse)
-async def pagina_consulta(tel: str = ""):
-    """Pagina publica de agendamento de teleconsulta."""
-    config   = obter_config_agenda()
-    valor    = config.get("valor", VALOR_CONSULTA)
-    datas    = gerar_proximas_datas(30)
-
-    # Monta o calendario HTML
-    cards_datas = ""
-    for d in datas[:14]:  # exibe ate 14 dias
-        slots_html = ""
-        for slot in d["slots"]:
-            ag_id_enc = f"{d['data']}|{slot}|{tel}"
-            slots_html += f"""
-            <button class="slot" onclick="selecionarSlot('{d['data']}', '{slot}', '{d['data_br']}')">{slot}</button>"""
-        cards_datas += f"""
-        <div class="dia-card">
-            <div class="dia-header"><span class="dia-semana">{d['dia_semana']}</span><span class="dia-num">{d['data_br']}</span></div>
-            <div class="slots">{slots_html}</div>
-        </div>"""
-
-    if not cards_datas:
-        cards_datas = "<p style='color:#888;padding:20px;text-align:center'>Nenhum horario disponivel no momento. Entre em contato pelo WhatsApp.</p>"
-
-    return HTMLResponse(f"""<!DOCTYPE html>
-<html lang="pt-br">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Agendar Teleconsulta — Dra. Larissa</title>
-    <style>
-        * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-        body {{ font-family: 'Georgia', serif; background: #fafaf8; color: #2d2d2d; }}
-        .hero {{ background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%); color: white; padding: 48px 24px; text-align: center; }}
-        .hero .tag {{ display: inline-block; background: rgba(255,255,255,0.15); border-radius: 20px; padding: 4px 16px; font-size: 13px; margin-bottom: 16px; letter-spacing: 1px; }}
-        .hero h1 {{ font-size: 28px; margin-bottom: 12px; font-weight: normal; }}
-        .hero p {{ font-size: 15px; opacity: 0.85; max-width: 500px; margin: 0 auto; line-height: 1.7; }}
-        .info-bar {{ display: flex; justify-content: center; gap: 32px; background: white; padding: 20px; border-bottom: 1px solid #eee; flex-wrap: wrap; }}
-        .info-item {{ text-align: center; }}
-        .info-item .val {{ font-size: 20px; font-weight: bold; color: #1a1a2e; }}
-        .info-item .lab {{ font-size: 12px; color: #888; margin-top: 2px; }}
-        .container {{ max-width: 780px; margin: 32px auto; padding: 0 20px; }}
-        h2 {{ font-size: 18px; font-weight: normal; color: #444; margin-bottom: 20px; }}
-        .calendario {{ display: flex; gap: 12px; overflow-x: auto; padding-bottom: 12px; }}
-        .dia-card {{ min-width: 120px; background: white; border-radius: 12px; padding: 14px 10px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }}
-        .dia-header {{ text-align: center; margin-bottom: 10px; border-bottom: 1px solid #f0f0f0; padding-bottom: 8px; }}
-        .dia-semana {{ display: block; font-size: 11px; color: #888; text-transform: uppercase; letter-spacing: 1px; }}
-        .dia-num {{ display: block; font-size: 13px; color: #333; margin-top: 2px; }}
-        .slots {{ display: flex; flex-direction: column; gap: 6px; }}
-        .slot {{ background: #f0f4ff; color: #4f46e5; border: none; border-radius: 8px; padding: 8px; font-size: 13px; cursor: pointer; transition: all 0.15s; }}
-        .slot:hover {{ background: #4f46e5; color: white; }}
-        .slot.selecionado {{ background: #4f46e5; color: white; }}
-        .confirmacao {{ display: none; background: white; border-radius: 16px; padding: 28px; box-shadow: 0 2px 12px rgba(0,0,0,0.08); margin-top: 24px; }}
-        .confirmacao h3 {{ margin-bottom: 16px; color: #1a1a2e; }}
-        .resumo {{ background: #f8f9ff; border-radius: 10px; padding: 16px; margin-bottom: 20px; }}
-        .resumo-linha {{ display: flex; justify-content: space-between; padding: 6px 0; font-size: 14px; border-bottom: 1px solid #eee; }}
-        .resumo-linha:last-child {{ border: none; font-weight: bold; color: #4f46e5; font-size: 16px; }}
-        input[type=text], input[type=tel] {{ width: 100%; padding: 12px; border: 1px solid #ddd; border-radius: 8px; font-size: 14px; margin-bottom: 12px; font-family: Arial, sans-serif; }}
-        input:focus {{ outline: none; border-color: #4f46e5; box-shadow: 0 0 0 2px rgba(79,70,229,0.1); }}
-        .btn-pagar {{ display: block; width: 100%; background: #4f46e5; color: white; padding: 16px; border-radius: 10px; font-size: 16px; font-weight: bold; border: none; cursor: pointer; margin-top: 8px; }}
-        .btn-pagar:hover {{ background: #4338ca; }}
-        .seguro {{ font-size: 12px; color: #aaa; text-align: center; margin-top: 12px; }}
-        .sobre {{ background: white; border-radius: 16px; padding: 28px; margin-top: 24px; box-shadow: 0 1px 4px rgba(0,0,0,0.06); }}
-        .sobre h3 {{ color: #1a1a2e; margin-bottom: 12px; font-size: 16px; }}
-        .sobre ul {{ list-style: none; padding: 0; }}
-        .sobre ul li {{ padding: 6px 0; font-size: 14px; color: #555; }}
-        .sobre ul li::before {{ content: "✓ "; color: #16a34a; font-weight: bold; }}
-    </style>
-</head>
-<body>
-    <div class="hero">
-        <div class="tag">🧠 TELECONSULTA ONLINE</div>
-        <h1>Dra. Larissa Alves Lourenco</h1>
-        <p>Psiquiatra Infantil especializada em TDAH, TEA e desenvolvimento. CRM SP 223841</p>
-    </div>
-    <div class="info-bar">
-        <div class="info-item"><div class="val">45 min</div><div class="lab">Duracao</div></div>
-        <div class="info-item"><div class="val">Online</div><div class="lab">Modalidade</div></div>
-        <div class="info-item"><div class="val">Individual</div><div class="lab">Formato</div></div>
-        <div class="info-item"><div class="val">R$ {valor:.2f}</div><div class="lab">Valor</div></div>
-    </div>
-    <div class="container">
-        <h2>Escolha um horario disponivel:</h2>
-        <div class="calendario">
-            {cards_datas}
-        </div>
-
-        <div class="confirmacao" id="confirmacao">
-            <h3>Confirmar agendamento</h3>
-            <div class="resumo">
-                <div class="resumo-linha"><span>Consulta</span><span>Teleconsulta individual</span></div>
-                <div class="resumo-linha"><span>Data</span><span id="res-data">—</span></div>
-                <div class="resumo-linha"><span>Horario</span><span id="res-hora">—</span></div>
-                <div class="resumo-linha"><span>Duracao</span><span>{DURACAO_CONSULTA} minutos</span></div>
-                <div class="resumo-linha"><span>Total</span><span>R$ {valor:.2f}</span></div>
-            </div>
-            <input type="text" id="nome" placeholder="Seu nome completo" required>
-            <input type="tel" id="telefone" placeholder="WhatsApp (com DDD, ex: 11999998888)" value="{tel}">
-            <button class="btn-pagar" onclick="irParaPagamento()">Pagar e confirmar agendamento</button>
-            <p class="seguro">🔒 Pagamento seguro via Mercado Pago</p>
-        </div>
-
-        <div class="sobre">
-            <h3>O que voce pode esperar da consulta:</h3>
-            <ul>
-                <li>Avaliacao comportamental e orientacao especializada</li>
-                <li>Discussao sobre sinais de TDAH, TEA ou outros transtornos</li>
-                <li>Estrategias praticas para o dia a dia em familia</li>
-                <li>Orientacao sobre quando e como buscar avaliacao presencial</li>
-                <li>Link de videoconferencia enviado por WhatsApp apos pagamento</li>
-            </ul>
-        </div>
-    </div>
-    <script>
-        let dataSelecionada = "", horaSelecionada = "", dataBR = "";
-
-        function selecionarSlot(data, hora, dataBrStr) {{
-            document.querySelectorAll('.slot').forEach(b => b.classList.remove('selecionado'));
-            event.target.classList.add('selecionado');
-            dataSelecionada = data;
-            horaSelecionada = hora;
-            dataBR = dataBrStr;
-            document.getElementById('res-data').textContent = dataBrStr;
-            document.getElementById('res-hora').textContent = hora;
-            document.getElementById('confirmacao').style.display = 'block';
-            document.getElementById('confirmacao').scrollIntoView({{behavior:'smooth'}});
-        }}
-
-        function irParaPagamento() {{
-            const nome = document.getElementById('nome').value.trim();
-            const tel  = document.getElementById('telefone').value.trim();
-            if (!nome) {{ alert('Por favor, informe seu nome.'); return; }}
-            if (!tel)  {{ alert('Por favor, informe seu WhatsApp.'); return; }}
-            if (!dataSelecionada) {{ alert('Selecione um horario.'); return; }}
-            const ref = encodeURIComponent(dataSelecionada + '|' + horaSelecionada + '|' + tel + '|' + nome);
-            window.location.href = '/consulta/checkout?ref=' + ref;
-        }}
-    </script>
-</body>
-</html>""")
-
-
-@app.get("/consulta/checkout")
-async def consulta_checkout(ref: str = ""):
-    """Cria preferencia de pagamento MP e redireciona."""
-    if not ref or not MP_ACCESS_TOKEN:
-        return RedirectResponse(url="/consulta")
-
-    try:
-        partes = ref.split("|")
-        data   = partes[0] if len(partes) > 0 else ""
-        hora   = partes[1] if len(partes) > 1 else ""
-        tel    = partes[2] if len(partes) > 2 else ""
-        nome   = partes[3] if len(partes) > 3 else "Paciente"
-    except Exception:
-        return RedirectResponse(url="/consulta")
-
-    # Verifica disponibilidade antes de cobrar
-    if not horario_disponivel(data, hora):
-        return HTMLResponse("<h2 style='font-family:Arial;padding:40px;text-align:center'>Ops! Este horario foi ocupado. <a href='/consulta'>Escolha outro</a></h2>")
-
-    # Reserva o slot temporariamente
-    ag_id = criar_agendamento_id(data, hora)
-    ag_temp = {
-        "id": ag_id,
-        "data": data,
-        "hora": hora,
-        "telefone": tel,
-        "nome": nome,
-        "status": "pendente",
-        "criado_em": datetime.now().isoformat()
-    }
-    salvar_agendamento(ag_temp)
-
-    config = obter_config_agenda()
-    valor  = config.get("valor", VALOR_CONSULTA)
-
-    try:
-        async with httpx.AsyncClient(timeout=30) as http:
-            res = await http.post(
-                "https://api.mercadopago.com/checkout/preferences",
-                headers={
-                    "Authorization": f"Bearer {MP_ACCESS_TOKEN}",
-                    "Content-Type": "application/json"
-                },
-                json={
-                    "items": [{
-                        "title": f"Teleconsulta Dra. Larissa — {data} as {hora}",
-                        "quantity": 1,
-                        "unit_price": float(valor),
-                        "currency_id": "BRL"
-                    }],
-                    "payer": {"name": nome},
-                    "external_reference": ref,
-                    "back_urls": {
-                        "success": f"{BASE_URL}/consulta/obrigado",
-                        "failure": f"{BASE_URL}/consulta",
-                        "pending": f"{BASE_URL}/consulta/obrigado"
-                    },
-                    "auto_return": "approved",
-                    "notification_url": f"{BASE_URL}/webhook/mercadopago"
-                }
-            )
-            dados_mp = res.json()
-            link_mp  = dados_mp.get("init_point", "")
-            if link_mp:
-                return RedirectResponse(url=link_mp)
-    except Exception as e:
-        print(f"ERRO ao criar preferencia MP: {e}")
-
-    return HTMLResponse("<h2 style='font-family:Arial;padding:40px;text-align:center'>Erro ao iniciar pagamento. <a href='/consulta'>Tente novamente</a></h2>")
-
-
-@app.get("/consulta/obrigado", response_class=HTMLResponse)
-async def consulta_obrigado(external_reference: str = "", collection_status: str = "", payment_id: str = ""):
-    """Retorno apos pagamento da consulta."""
-    if collection_status == "approved" and external_reference:
-        try:
-            partes = external_reference.split("|")
-            data   = partes[0]
-            hora   = partes[1]
-            tel    = partes[2]
-            nome   = partes[3] if len(partes) > 3 else "Paciente"
-
-            ag_id = criar_agendamento_id(data, hora)
-            ag = obter_agendamento(ag_id) or {}
-            ag.update({
-                "id": ag_id, "data": data, "hora": hora,
-                "telefone": tel, "nome": nome,
-                "status": "confirmado",
-                "payment_id": payment_id,
-                "confirmado_em": datetime.now().isoformat()
-            })
-            salvar_agendamento(ag)
-
-            data_br = datetime.strptime(data, "%Y-%m-%d").strftime("%d/%m/%Y")
-            await enviar_whatsapp(tel,
-                f"Consulta confirmada! 🎉\n\n"
-                f"📅 Data: {data_br}\n"
-                f"🕐 Horario: {hora}\n"
-                f"⏱ Duracao: {DURACAO_CONSULTA} minutos\n"
-                f"💻 Formato: Teleconsulta online\n\n"
-                f"O link de videoconferencia sera enviado aqui no WhatsApp 30 minutos antes da consulta.\n\n"
-                f"Qualquer duvida, e so me chamar aqui! 💙")
-        except Exception as e:
-            print(f"ERRO ao confirmar consulta: {e}")
-
-    return HTMLResponse("""<!DOCTYPE html>
-<html lang="pt-br">
-<head>
-    <meta charset="UTF-8">
-    <title>Consulta confirmada!</title>
-    <style>
-        body { font-family: Arial, sans-serif; background: #f0fdf4; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 20px; }
-        .card { background: white; border-radius: 16px; padding: 40px; max-width: 420px; text-align: center; box-shadow: 0 4px 24px rgba(0,0,0,0.08); }
-        .emoji { font-size: 56px; margin-bottom: 16px; }
-        h1 { color: #16a34a; margin-bottom: 12px; font-size: 22px; }
-        p { color: #555; line-height: 1.7; font-size: 15px; }
-    </style>
-</head>
-<body>
-    <div class="card">
-        <div class="emoji">🎉</div>
-        <h1>Consulta confirmada!</h1>
-        <p>O pagamento foi aprovado e sua consulta esta agendada.<br><br>
-        Voce recebera uma mensagem no WhatsApp com todos os detalhes e o link da videoconferencia.</p>
-    </div>
-</body>
-</html>""")
 
 
 # ============================================================
@@ -2040,7 +1642,7 @@ async def cancelar_ag(ag_id: str, admin: str = Depends(verificar_admin)):
         if tel:
             data_br = datetime.strptime(ag.get("data",""), "%Y-%m-%d").strftime("%d/%m/%Y") if ag.get("data") else ""
             await enviar_whatsapp(tel,
-                f"Sua consulta do dia {data_br} as {ag.get('hora','')} foi cancelada.\n\nSe quiser reagendar, acesse: {BASE_URL}/consulta ou nos chame aqui pelo WhatsApp.")
+                f"Sua consulta do dia {data_br} as {ag.get('hora','')} foi cancelada.\n\nSe quiser marcar outro dia, é só chamar aqui.")
     return RedirectResponse(url="/admin/agenda?msg=Agendamento+cancelado!")
 
 
@@ -2107,109 +1709,12 @@ async def webhook_mercadopago(request: Request):
         if await tratar_webhook_mp(str(tipo), str(id_mp)):
             return {"status": "ok"}
 
-        # Assinatura criada ou atualizada
-        if "subscription" in tipo or "preapproval" in tipo:
-            await processar_assinatura_mp(str(id_mp))
-        # Pagamento avulso (cobranca recorrente)
-        elif "payment" in tipo:
-            await processar_pagamento_mp(str(id_mp))
-
-        return {"status": "ok"}
+        print(f"MP WEBHOOK sem clinica correspondente: {tipo} {id_mp}")
+        return {"status": "ignorado"}
     except Exception as e:
         print(f"ERRO webhook MP: {e}")
         return {"status": "erro", "detalhe": str(e)}
 
-
-async def processar_assinatura_mp(preapproval_id: str):
-    """Busca detalhes da assinatura no MP e ativa/desativa o usuario."""
-    if not MP_ACCESS_TOKEN:
-        return
-    try:
-        async with httpx.AsyncClient(timeout=30) as http:
-            res = await http.get(
-                f"https://api.mercadopago.com/preapproval/{preapproval_id}",
-                headers={"Authorization": f"Bearer {MP_ACCESS_TOKEN}"}
-            )
-            if res.status_code != 200:
-                print(f"MP ASSINATURA ERRO: {res.status_code}")
-                return
-            dados = res.json()
-
-        telefone        = dados.get("external_reference", "")
-        status_mp       = dados.get("status", "")  # authorized, paused, cancelled
-        proximo_debito  = dados.get("next_payment_date", "")
-
-        if not telefone:
-            print("MP: external_reference vazio — nao foi possivel identificar usuario")
-            return
-
-        status_local = "ativo" if status_mp == "authorized" else "inativo"
-        expira = None
-        if proximo_debito:
-            try:
-                expira = (datetime.fromisoformat(proximo_debito[:10]) + timedelta(days=5)).isoformat()
-            except Exception:
-                expira = (datetime.now() + timedelta(days=35)).isoformat()
-
-        assinatura = {
-            "telefone": telefone,
-            "status": status_local,
-            "plano": "premium",
-            "preapproval_id": preapproval_id,
-            "status_mp": status_mp,
-            "data_inicio": datetime.now().isoformat(),
-            "expira": expira or (datetime.now() + timedelta(days=35)).isoformat()
-        }
-        salvar_assinatura(telefone, assinatura)
-        print(f"ASSINATURA ATUALIZADA: {telefone} → {status_local}")
-
-        if status_local == "ativo":
-            await enviar_whatsapp(telefone,
-                "Seu acesso Premium esta ativo! 🎉\n\nBem-vindo ao PrimeiraMente Premium. Pode me contar o que esta acontecendo com seu filho — estou aqui para ajudar com orientacoes completas 🧠💙")
-        elif status_mp in ("cancelled", "paused"):
-            await enviar_whatsapp(telefone,
-                "Seu plano Premium foi cancelado. Sentiremos sua falta 💙\n\nSe quiser reativar a qualquer momento, e so me chamar aqui!")
-
-    except Exception as e:
-        print(f"ERRO ao processar assinatura MP: {e}")
-
-
-async def processar_pagamento_mp(payment_id: str):
-    """Processa um pagamento recorrente aprovado."""
-    if not MP_ACCESS_TOKEN:
-        return
-    try:
-        async with httpx.AsyncClient(timeout=30) as http:
-            res = await http.get(
-                f"https://api.mercadopago.com/v1/payments/{payment_id}",
-                headers={"Authorization": f"Bearer {MP_ACCESS_TOKEN}"}
-            )
-            if res.status_code != 200:
-                return
-            dados = res.json()
-
-        status_pg  = dados.get("status", "")
-        telefone   = dados.get("external_reference", "")
-
-        if not telefone:
-            return
-
-        if status_pg == "approved":
-            assinatura = obter_assinatura(telefone)
-            assinatura["status"] = "ativo"
-            assinatura["expira"] = (datetime.now() + timedelta(days=35)).isoformat()
-            assinatura["ultimo_pagamento"] = datetime.now().isoformat()
-            salvar_assinatura(telefone, assinatura)
-            print(f"PAGAMENTO APROVADO: {telefone}")
-        elif status_pg in ("rejected", "cancelled"):
-            assinatura = obter_assinatura(telefone)
-            assinatura["status"] = "inativo"
-            salvar_assinatura(telefone, assinatura)
-            await enviar_whatsapp(telefone,
-                "Tivemos um problema com o pagamento da sua assinatura 😕\n\nPor favor, atualize seu metodo de pagamento para continuar com o acesso Premium.")
-
-    except Exception as e:
-        print(f"ERRO ao processar pagamento MP: {e}")
 
 # ============================================================
 # PAINEL ADMIN — USUARIOS
@@ -2557,27 +2062,19 @@ def atender_consulta(telefone: str, admin: str = Depends(verificar_admin)):
 # ============================================================
 
 @app.get("/admin/prompt", response_class=HTMLResponse)
-def editar_prompt_get(admin: str = Depends(verificar_admin), salvo: str = ""):
-    prompt_atual = obter_prompt()
-    aviso = '<div class="success">Prompt salvo com sucesso!</div>' if salvo == "1" else ""
+def ver_prompt_antigo(admin: str = Depends(verificar_admin)):
     conteudo = f"""
-    {aviso}
     <div class="card">
-        <h2>Editar Prompt do Agente</h2>
-        <p style="font-size:13px;color:#888;margin-bottom:16px;">
-            Use <code>{{STATUS}}</code> para injetar FREEMIUM ou PREMIUM dinamicamente.<br>
-            Use <code>[LINK_PAGAMENTO]</code> para injetar o link de assinatura.<br>
-            Use <code>[LINK_CONTRATAR]</code> para o link onde o lead entra com o próprio WhatsApp, paga (Pix ou cartão) e conecta.<br>
-            Use <code>{{CONSUMO}}</code> para injetar o custo ja acumulado da conversa do usuario (em R$).
+        <h2>Prompt antigo (fora de uso)</h2>
+        <p style="font-size:14px;margin-bottom:16px;">
+            Desde 28/12/2026 ninguém responde com este texto. O número de vendas usa as Partes 1, 2 e 3, que ficam em
+            <a href="/admin/nichos">Nichos</a>. O texto fica aqui só para consulta e não dá para editar.
         </p>
-        <form method="post" action="/admin/prompt">
-            <textarea name="prompt">{esc(prompt_atual)}</textarea>
-            <br><br>
-            <button type="submit" class="btn btn-primary">Salvar Prompt</button>
-            <a href="/admin/prompt/baixar" class="btn">Baixar prompt (.txt)</a>
-        </form>
+        <textarea readonly>{esc(prompt_antigo())}</textarea>
+        <br><br>
+        <a href="/admin/prompt/baixar" class="btn">Baixar (.txt)</a>
     </div>"""
-    return HTMLResponse(base_html("Editar Prompt", conteudo, "prompt"))
+    return HTMLResponse(base_html("Prompt antigo", conteudo, "prompt"))
 
 
 def _texto_para_baixar(texto: str, nome_arquivo: str, baixar: bool = True) -> PlainTextResponse:
@@ -2588,16 +2085,8 @@ def _texto_para_baixar(texto: str, nome_arquivo: str, baixar: bool = True) -> Pl
 
 @app.get("/admin/prompt/baixar")
 def baixar_prompt(admin: str = Depends(verificar_admin)):
-    return _texto_para_baixar(obter_prompt(), "prompt_principal.txt")
+    return _texto_para_baixar(prompt_antigo(), "prompt_antigo.txt")
 
-
-@app.post("/admin/prompt")
-async def editar_prompt_post(
-    prompt: str = Form(...),
-    admin: str = Depends(verificar_admin)
-):
-    salvar_prompt(prompt.strip())
-    return RedirectResponse(url="/admin/prompt?salvo=1", status_code=303)
 
 # ============================================================
 # PAINEL ADMIN — ARQUIVOS DE REFERENCIA
@@ -2622,7 +2111,7 @@ async def painel_arquivos(admin: str = Depends(verificar_admin), salvo: str = ""
         <div class="aluno-row">
             <div>
                 <div><strong>[{nome_arq}]</strong> &nbsp;<span style="font-size:12px;color:#888;">{kb} KB</span></div>
-                <div class="aluno-info">Use [{nome_arq}] no prompt para referenciar este arquivo</div>
+                <div class="aluno-info">Use [{nome_arq}] na Parte 1 para referenciar este arquivo</div>
             </div>
             <div style="display:flex;gap:6px">
                 <a href="/admin/arquivos/ver/{nome_arq}" target="_blank" class="btn">Ver</a>
@@ -2641,7 +2130,7 @@ async def painel_arquivos(admin: str = Depends(verificar_admin), salvo: str = ""
     <div class="card">
         <h2>Arquivos de Referencia</h2>
         <p style="font-size:13px;color:#888;margin-bottom:16px;">
-            Faca upload de PDFs ou arquivos de texto. Depois use <code>[nome]</code> no prompt.
+            Faca upload de PDFs ou arquivos de texto. Depois use <code>[nome]</code> na Parte 1.
             Os roteiros de cada nicho (Parte 2) ficam em <a href="/admin/nichos">Nichos</a>.
         </p>
         {rows}
@@ -3574,6 +3063,7 @@ async def whatsapp_teste(telefone: str = Form(...), via: str = Form("zapi"), adm
 
 @app.post("/webhook")
 async def webhook(request: Request):
+    recebida = None
     try:
         dados = await request.json()
 
@@ -3608,6 +3098,9 @@ async def webhook(request: Request):
         if via != WA.provedor():
             # o mesmo numero ligado nos dois provedores: o outro so conta, para comparar; nao responde duas vezes
             return {"status": "so_medicao"}
+        if WA.recebida_repetida(dados, "vendas"):
+            return {"status": "repetida"}
+        recebida = dados
 
         texto_midia = await processar_midia(dados)
         if texto_midia:
@@ -3618,10 +3111,12 @@ async def webhook(request: Request):
         if not texto:
             return {"status": "ignorado"}
 
-        print(f"MSG de {telefone}: {texto[:80]}")
+        print(f"MSG de {telefone}: {len(texto)} letras")
         agendar_resposta(telefone, texto)
         return {"status": "ok"}
 
     except Exception as e:
         print(f"ERRO webhook: {e}")
+        if recebida:
+            WA.esquecer_recebida(recebida, "vendas")
         return {"status": "erro", "detalhe": str(e)}

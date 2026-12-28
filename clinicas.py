@@ -145,6 +145,11 @@ def variantes_tel(tel: str) -> list:
     return v
 
 
+def tel_da_conversa(slug: str, tel: str) -> str:
+    """O numero com que esta pessoa ja tem conversa na clinica (com ou sem o 9 extra), para nao abrir duas."""
+    return next((v for v in variantes_tel(tel) if R.exists(K(slug, "conv", v))), tel)
+
+
 def ha_quanto(iso: str) -> str:
     try:
         dt = datetime.fromisoformat(iso)
@@ -735,7 +740,8 @@ def montar_prompt(c: dict, conf: dict) -> str:
     nome_cl = c.get("nome", "a clínica")
     nome_ass = conf.get("nome_assistente") or f"assistente da {nome_cl}"
     parte1 = NI.obter_parte1().strip()
-    parte3 = (NI.nicho_da_clinica(c).get("parte3") or "").strip()
+    nicho = NI.nicho_da_clinica(c)
+    parte3 = NI.parte3_do_atendimento(nicho.get("parte3") or "", nicho.get("ficticio") or "")
     p = []
     if parte1:
         p += ["=== PARTE 1: TOM E DIRETRIZ GERAL ===", NI.preencher(parte1, nome_cl),
@@ -744,7 +750,12 @@ def montar_prompt(c: dict, conf: dict) -> str:
     else:
         p += [x.replace(" e sem emoji", "") if conf.get("emoji") else x for x in _tom_antigo(nome_cl, nome_ass)]
     if parte3:
-        p += ["", "=== PARTE 3: MANUAL DO ATENDIMENTO ===", NI.preencher(parte3, nome_cl)]
+        p += ["", "=== PARTE 3: MANUAL DO ATENDIMENTO ===", NI.preencher(parte3, nome_cl), "=== FIM DA PARTE 3 ==="]
+    if parte1 or parte3:
+        p += ["", f"IMPORTANTE: os preços, nomes, endereços, convênios e horários que aparecem nos textos acima são só exemplos de como "
+              f"escrever. Da {nome_cl} vale apenas o que está daqui para baixo e o que a agenda responder. Se o paciente perguntar algo "
+              "que não está abaixo (preço, convênio, serviço, documento para levar), não responda pelo exemplo: diga que vai "
+              "confirmar com a equipe e encaminhe."]
     p += [
         "",
         "=== A CLÍNICA ===",
@@ -867,6 +878,8 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
             "nem \"próxima semana\" ao oferecer horários: diga só o dia e a data.",
             "Quando a agenda trouxer a linha SUGESTÃO PARA OFERECER, ofereça esses horários (são no máximo 2), "
             "a não ser que o paciente tenha pedido uma hora específica.",
+            "Ofereça só profissional cuja especialidade cobre o que o paciente precisa (dor, limpeza e avaliação são do clínico geral; "
+            "aparelho é ortodontia; implante é implante), e diga sempre com quem é cada horário.",
             "Ofereça duas opções de horário de cada vez, no total (não por dia nem por profissional), com dia da semana, data e hora (ex.: quarta 26/11 às 9h), "
             "de preferência no dia e período que o paciente pediu. Se não houver, ofereça o mais próximo. "
             "Nunca responda só que \"tem horários\" ou \"posso ver outro dia?\": cite sempre as opções concretas "
@@ -949,8 +962,8 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
 # ============================================================
 # ATENDIMENTO (IA)
 # ============================================================
-RE_ENC = re.compile(r"\[\s*ENCAMINHAR\s*:?\s*([^\]]*)\]", re.I)
-RE_AG  = re.compile(r"\[\s*AGENDAMENTO\s*:?\s*([^\]]*)\]", re.I)
+RE_ENC = re.compile(r"\[\s*ENCAMINH\w*\s*:?\s*([^\]]*)\]", re.I)
+RE_AG  = re.compile(r"\[\s*AGENDAMENT\w*\s*:?\s*([^\]]*)\]", re.I)
 RE_DUV = re.compile(r"\[\s*D[UÚ]VIDA\s*:?\s*([^\]]*)\]", re.I)
 
 
@@ -1072,7 +1085,7 @@ def ferramentas_agenda(conf: dict) -> list:
              "hora": {"type": "string", "description": "Nova hora, HH:MM, um dos horários livres"}},
              "required": ["consulta", "profissional", "data", "hora"]}},
         {"name": "cancelar_consulta",
-         "description": "Cancela uma consulta já marcada deste paciente, quando ele pediu para cancelar e confirmou qual.",
+         "description": "Cancela uma consulta já marcada deste paciente, quando ele pediu para cancelar e já se sabe qual é.",
          "input_schema": {"type": "object", "properties": {
              "consulta": {"type": "string", "description": "Código da consulta, como aparece em consultas_do_paciente."},
              "motivo": {"type": "string", "description": "Opcional. O motivo, só se o paciente contou (não pergunte)."}},
@@ -1159,7 +1172,8 @@ def sugestao_txt(por_prof: list, maximo: int = 2, periodo: str = "") -> str:
             horas = escolha[0] if len(escolha) == 1 else ", ".join(escolha[:-1]) + " ou " + escolha[-1]
             partes.append(f"{dia_falado(d)} às {horas} com {nome_conversa(p['nome'])}")
     return (f"SUGESTÃO PARA OFERECER (no máximo {maximo} horários no total; escreva o dia exatamente assim): "
-            + "; ".join(partes) + ".")
+            + "; ".join(partes) + ". É só uma sugestão: todos os horários das listas acima estão livres. "
+            "Se o paciente pedir outro que está na lista, ele tem esse horário.")
 
 
 def _motivos(slug: str, conf: dict, prof: dict, datas: list, sim: bool, periodo: str = "") -> list:
@@ -1200,6 +1214,14 @@ def _sem_horario(slug: str, conf: dict, prof: dict, ini, dias: int, sim: bool, p
     return txt + "\nExplique o motivo certo ao paciente em uma frase simples e já ofereça essas opções (ou outro profissional)."
 
 
+def _quem_atende(ctx: dict) -> list:
+    """Profissionais com agenda que cobrem o que o paciente precisa (lido da conversa); todos, se não dá para saber."""
+    todos = AG.profs_com_agenda(ctx["conf"])
+    citados = (ctx.get("estado") or {}).get("quem_atende") or []
+    ids = {p["id"] for p in (_prof_citado(str(n), ctx["conf"]) for n in citados if n) if p}
+    return [x for x in todos if x["id"] in ids] or todos
+
+
 def executar_ferramenta(nome: str, ent: dict, ctx: dict) -> str:
     """ctx: slug, conf, tel, sim, reservas (lista onde entram as consultas marcadas nesta resposta)."""
     slug, conf, sim = ctx["slug"], ctx["conf"], ctx["sim"]
@@ -1219,7 +1241,7 @@ def executar_ferramenta(nome: str, ent: dict, ctx: dict) -> str:
         return _mudar_consulta(nome, ent, ctx)
     if nome == "ver_horarios_livres" and not (ent.get("profissional") or "").strip():
         ctx["_achados"] = []
-        partes = [executar_ferramenta(nome, {**ent, "profissional": x["id"]}, ctx) for x in AG.profs_com_agenda(conf)]
+        partes = [executar_ferramenta(nome, {**ent, "profissional": x["id"]}, ctx) for x in _quem_atende(ctx)]
         com = [x for x in partes if not x.startswith("Sem horário")]
         sug = sugestao_txt(ctx.pop("_achados", []), periodo=ent.get("periodo") or "")
         tira = lambda t: "\n".join(l for l in t.split("\n") if not l.startswith("SUGESTÃO PARA OFERECER"))
@@ -1301,9 +1323,13 @@ def executar_ferramenta(nome: str, ent: dict, ctx: dict) -> str:
 
 def _consulta_do_paciente(ctx: dict, codigo: str):
     codigo = (codigo or "").strip()
-    for x in AG.consultas_do_tel(ctx["slug"], ctx["tel"], ctx["sim"]):
+    itens = AG.consultas_do_tel(ctx["slug"], ctx["tel"], ctx["sim"])
+    for x in itens:
         if x["id"] == codigo:
             return x
+    # o codigo so aparece na mensagem em que a agenda foi consultada; depois a IA escreve "a de quinta 26/11 as 9h"
+    if len(itens) == 1 and not re.fullmatch(r"[as]\d{6}[0-9a-f]{8}", codigo):
+        return itens[0]
     return None
 
 
@@ -1359,7 +1385,124 @@ _RE_HORA = re.compile(r"\b([01]?\d|2[0-3])(?:h(\d{2})?|:([0-5]\d))(?![\d/])")
 _RE_RELATIVO = re.compile(r"\b(depois de amanh[ãa]|amanh[ãa]|hoje)\b", re.I)
 _RE_SEMANA = re.compile(r"\b(semana que vem|pr[óo]xima semana|n?esta semana|n?essa semana)\b", re.I)
 _RE_META = re.compile(r"(pela revis[ãa]o|revis[ãa]o (autom[áa]tica|interna)|nota interna|mensagem anterior|desculp\w* (pela|a) confus[ãa]o|corrigindo|o limite [ée]|a regra de|ferramenta|marcar_consulta|ver_horarios)", re.I)
-_RE_LICENCA = re.compile(r"\b(posso (?:te |lhe )?(marcar|remarcar|cancelar|desmarcar|agendar|verificar|ver|confirmar|consultar|oferecer|sugerir|passar)|quer que eu|deseja que eu|gostaria que eu)\b", re.I)
+_RE_LICENCA = re.compile(r"\b(posso (?:te |lhe )?(marcar|remarcar|cancelar|desmarcar|agendar|verificar|ver|confirmar|consultar|oferecer|sugerir|passar)|quer que eu|deseja que eu|gostaria que eu)\b"
+                         r"|\bj[áa] (?:marco|agendo|reservo|remarco|cancelo)\b(?:Dra?\.|[^.!?\n])*\?"
+                         r"|\b(?:quer|deseja) (?:mesmo )?cancelar\b(?:Dra?\.|[^.!?\n])*\?|\btem certeza\b(?:Dra?\.|[^.!?\n])*\?", re.I)
+_RE_NEGA_HORA = re.compile(r"\b(n[ãa]o (?:tenho|temos|tem|h[áa]|consigo|est[áa]|d[áa])|ocupad[oa]|indispon[íi]vel|s[óo] (?:tenho|temos|tem|h[áa]))\b", re.I)
+
+
+_RE_PRECO = re.compile(r"R\$\s*(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{2}))?")
+_FEITO = {      # o que a resposta diz que ja aconteceu -> a acao na agenda que faz isso
+    "cancelada": re.compile(r"\b(cancelei|desmarquei|cancelad[oa]|desmarcad[oa])\b", re.I),
+    "remarcada": re.compile(r"\b(remarquei|remarcad[oa])\b", re.I),
+    "marcada": re.compile(r"\b(marquei|agendei|marcad[oa]|agendad[oa]|reservei|reservad[oa]|confirmad[oa]|confirmei)\b", re.I),
+}
+_RE_NAO_FEITO = re.compile(r"\b(n[ãa]o|nenhum[a]?|sem|se|j[áa] tem|quando|depois de|antes de)\b", re.I)
+
+
+RESPOSTA_SEGURA = ("Vou confirmar isso com a equipe e te respondo o mais rápido possível.\n"
+                   "Alguém da equipe continua a conversa com você por aqui.\n[ENCAMINHAR: conferir o pedido do paciente e responder]")
+
+
+def _precos(txt: str) -> set:
+    return {(int(a.replace(".", "")), int(b or 0)) for a, b in _RE_PRECO.findall(txt or "")}
+
+
+def preco_sem_origem(resposta: str, ficha: str, msgs: list) -> str:
+    """Preço dito ao paciente que não está na ficha, nas respostas aprovadas nem no que o próprio paciente escreveu."""
+    conhecidos = _precos(ficha) | {(int(n), 0) for n in re.findall(r"\b\d{2,5}\b", ficha)}
+    for m in msgs:
+        if m["role"] == "user":
+            conhecidos |= _precos(_texto_msg(m))
+    fora = sorted(_precos(resposta) - conhecidos)
+    if not fora:
+        return ""
+    v = ", ".join(f"R$ {a}" + (f",{b:02d}" if b else "") for a, b in fora)
+    return (f"disse {v}, que não está nas informações desta clínica; nunca diga um preço que não está na ficha: "
+            "diga que vai confirmar com a equipe e inclua a linha [ENCAMINHAR: ...]")
+
+
+def confirmou_sem_fazer(resposta: str, ctx: dict, msgs: list) -> str:
+    """A resposta diz que marcou, remarcou ou cancelou, mas nada mudou na agenda nesta resposta."""
+    if not AG.profs_com_agenda(ctx["conf"]) or RE_ENC.search(resposta) or RE_AG.search(resposta):
+        return ""
+    feitas = {m["acao"] for m in ctx.get("mudancas", [])} | ({"marcada"} if ctx.get("reservas") else set())
+    if feitas:
+        return ""
+    pedida = str((ctx.get("estado") or {}).get("mudanca") or "").lower()      # "remarcar", "cancelar" ou nada
+    ja_dito = " ".join(_texto_msg(m) for m in msgs if m["role"] == "assistant")
+    tem_consulta = bool(AG.consultas_do_tel(ctx["slug"], ctx.get("tel", ""), ctx.get("sim", False)))
+    fala = "\n".join(l for l in resposta.split("\n") if not l.strip().startswith("["))
+    for frase in re.split(r"(?<!Dr\.)(?<!Dra\.)(?<=[.!?])\s+|\n", fala):
+        if "?" in frase or _RE_NAO_FEITO.search(frase):
+            continue
+        for acao, padrao in _FEITO.items():
+            if not padrao.search(frase) or padrao.search(ja_dito):
+                continue
+            if acao != "marcada" and pedida != {"cancelada": "cancelar", "remarcada": "remarcar"}[acao]:
+                continue      # ele nao pediu isso: a frase fala de outra coisa (ex.: consulta que a equipe ja tinha cancelado)
+            # "sua consulta está marcada para quinta" é verdade se ela existe; "foi cancelada" não é, se ela ainda está lá
+            if (acao == "marcada") == tem_consulta and not (acao == "marcada" and pedida == "remarcar"
+                                                            and _tem((ctx.get("estado") or {}).get("horario"))):
+                continue
+            chamar = {"cancelada": "cancelar_consulta", "remarcada": "remarcar_consulta", "marcada": "marcar_consulta" if pedida != "remarcar" else "remarcar_consulta"}[acao]
+            return (f"disse que a consulta foi {acao}, mas isso não foi feito na agenda: chame {chamar} agora "
+                    "(se faltar o código, chame consultas_do_paciente antes) e só confirme depois que a agenda responder")
+    return ""
+
+
+_RE_PERGUNTA_PRECO = re.compile(r"\b(quanto (?:custa|é|e|fica|sai|cobra\w*|t[áa])|qual (?:é )?o (?:pre[çc]o|valor)|pre[çc]o d)", re.I)
+
+
+def preco_sem_resposta(pedido: str, resposta: str) -> str:
+    if not _RE_PERGUNTA_PRECO.search(pedido) or RE_ENC.search(resposta) or RE_DUV.search(resposta) or re.search(
+            r"R\$|\breais\b|\bconfirmar\b", resposta, re.I):
+        return ""
+    return ("o paciente perguntou o preço e a mensagem não respondeu: se o preço está nas informações da clínica, diga; "
+            "se não está, diga que vai confirmar com a equipe e inclua a linha [ENCAMINHAR: ...]")
+
+
+def falta_marcar(ctx: dict, agenda: list) -> str:
+    """Ferramenta que devia ter sido chamada: o paciente já deu tudo, o horário está livre, e a IA só respondeu.
+    Vazio se não falta nada ou se o horário não está livre (aí ela oferece outro)."""
+    e = ctx.get("estado") or {}
+    if any(x.startswith(("marcar_consulta(", "remarcar_consulta(")) for x in agenda) or not _tem(e.get("horario")):
+        return ""
+    mudanca = str(e.get("mudanca") or "").lower()
+    if mudanca == "remarcar":
+        if len(AG.consultas_do_tel(ctx["slug"], ctx.get("tel", ""), ctx.get("sim", False))) != 1:
+            return ""
+        falta = "remarcar_consulta"
+    elif mudanca or e.get("fora_do_agendamento") or e.get("ja_marcado") or not (
+            _tem(e.get("nome")) and _tem(e.get("convenio")) and _tem(e.get("profissional"))):
+        return ""
+    else:
+        falta = "marcar_consulta"
+        prof = _prof_citado(e["profissional"], ctx["conf"])
+        if not prof or not AG.tem_agenda(prof):
+            return ""
+        if not re.search(r"particular", str(e["convenio"]), re.I):
+            return ""        # convenio precisa ser conferido com o do profissional: quem decide e a IA
+    hora = _hora_param(str(e["horario"]))
+    vistos = [x.split(" -> ", 1)[-1] for x in agenda if x.startswith("ver_horarios_livres(")]
+    livres = {h for v in vistos for l in v.split("\n") if re.search(r"\[\d{4}-\d\d-\d\d\]:", l) for h in re.findall(r"\d\d:\d\d", l)}
+    return falta if hora and hora in livres else ""
+
+
+def negou_sem_consultar(pedido: str, resposta: str, agenda: list, conf: dict) -> str:
+    """O paciente disse uma hora e a resposta nega (ou oferece outras) sem ter olhado a agenda agora.
+    O que a agenda respondeu numa mensagem anterior nao fica guardado, so a sugestao que foi escrita:
+    sem consultar de novo, a IA toma as 2 opcoes sugeridas como se fossem as unicas livres."""
+    if not AG.profs_com_agenda(conf) or RE_ENC.search(resposta) or RE_AG.search(resposta):
+        return ""
+    if any(x.startswith(("ver_horarios_livres(", "marcar_consulta(", "remarcar_consulta(")) for x in agenda):
+        return ""
+    horas = lambda t: {(int(a), int(b or c or 0)) for a, b, c in _RE_HORA.findall(t)}
+    pedidas, ditas = horas(pedido), horas(resposta)
+    if not pedidas or not (_RE_NEGA_HORA.search(resposta) or (ditas and not pedidas & ditas)):
+        return ""
+    return ("o paciente falou de um horário e você respondeu sem olhar a agenda agora: chame ver_horarios_livres para esse dia "
+            "e, se o horário estiver livre, siga com ele (marque ou remarque se já tiver o que precisa)")
 
 
 def _data_de(dd: int, mm: int, hoje):
@@ -1411,6 +1554,13 @@ def _confere_dias_de_atendimento(fala: str, conf: dict) -> list:
     return problemas
 
 
+_RE_EMOJI = re.compile("[ \\t]?[\U0001F000-\U0001FAFF\u2600-\u27BF][\uFE0F\u200D\U0001F3FB-\U0001F3FF]*")
+
+
+def sem_emoji(texto: str) -> str:
+    return _RE_EMOJI.sub("", texto)
+
+
 def revisar_resposta(texto: str, hoje=None, conf=None, hora=None, ja_marcadas=()) -> tuple:
     """Confere a resposta antes de mandar ao paciente.
     Corrige sozinho o que da para corrigir com certeza (dia da semana errado ao lado de uma data) e
@@ -1430,6 +1580,9 @@ def revisar_resposta(texto: str, hoje=None, conf=None, hora=None, ja_marcadas=()
         certo = certo[0].upper() + certo[1:] if escrito[0].isupper() else certo
         return certo + (m.group(2) or "") + m.group(3) + m.group(4) + "/" + m.group(5)
     texto = _RE_DIA_DATA.sub(corrige_dia, texto)
+    texto = re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", r"*\1*", texto)        # negrito do WhatsApp e com um asterisco so
+    if conf is not None and not conf.get("emoji"):
+        texto = sem_emoji(texto)
     certa = saudacao_certa(agora().hour if hora is None else hora)   # cumprimenta pelo relogio, nao pelo paciente
     texto = _RE_SAUDACAO.sub(lambda m: certa[0].upper() + certa[1:] if m.group(1)[0].isupper() else certa, texto)
     for x in (conf or {}).get("profissionais", []):   # nome do cadastro -> nome de conversa ("Dra. Ana Souza" -> "Dra. Ana")
@@ -1556,14 +1709,15 @@ def _conversa_txt(msgs: list, n: int = 14) -> str:
 
 def ler_estado(msgs: list, conf: dict, chave_tokens: str) -> dict:
     """Le a conversa e diz o que o paciente ja informou e o que perguntou na ultima mensagem."""
-    profs = ", ".join(x["nome"] for x in conf.get("profissionais", []))
+    profs = "; ".join(x["nome"] + (f" ({x['especialidades']})" if x.get("especialidades") else "")
+                      for x in conf.get("profissionais", []))
     pedido = (
         "[ETAPAS] Você lê uma conversa de WhatsApp entre um paciente e a recepção de uma clínica e anota o que o paciente "
         f"já informou para marcar uma consulta. Profissionais da clínica: {profs or '-'}.\n\n"
         f"CONVERSA:\n{_conversa_txt(msgs)}\n\n"
         "Responda só com JSON, assim:\n"
         '{"motivo": "...", "profissional": "...", "quando": "...", "horario": "...", "horario_confirmado": false, "nome": "...", "convenio": "...", '
-        '"perguntas": ["..."], "fora_do_agendamento": false, "ja_marcado": false}\n'
+        '"perguntas": ["..."], "fora_do_agendamento": false, "mudanca": null, "ja_marcado": false, "quem_atende": []}\n'
         "- Use null no que o paciente ainda não disse. Só anote o que o PACIENTE disse ou aceitou, não o que a clínica ofereceu.\n"
         "- motivo: o que ele precisa (dor, limpeza, aparelho...). profissional: o nome que ele escolheu, ou \"tanto faz\".\n"
         "- quando: o dia e/ou período que ele prefere (ex.: \"amanhã à tarde\", \"quinta\", \"qualquer dia\").\n"
@@ -1574,7 +1728,11 @@ def ler_estado(msgs: list, conf: dict, chave_tokens: str) -> dict:
         "(ex.: \"atende Amil?\", \"tem às 9h hoje?\", \"quanto custa?\"). Lista vazia se não perguntou nada.\n"
         "- fora_do_agendamento: true se ele quer outra coisa que não marcar uma consulta nova (remarcar, cancelar, falar com uma pessoa, "
         "urgência, reclamação, só uma informação).\n"
-        "- ja_marcado: true se a clínica já confirmou a consulta marcada nesta conversa e ele não pediu outra.")
+        "- mudanca: \"remarcar\" ou \"cancelar\" se ele quer mudar ou desmarcar uma consulta que já tem e isso ainda não foi feito; "
+        "senão null. Quando for remarcar, \"quando\" e \"horario\" são os do novo dia que ele quer, não os da consulta atual.\n"
+        "- ja_marcado: true se a clínica já confirmou a consulta marcada nesta conversa e ele não pediu outra.\n"
+        "- quem_atende: nomes dos profissionais cuja especialidade cobre o motivo (dor, limpeza e avaliação: clínico geral). "
+        "Lista vazia se ele não disse o motivo ou se não dá para saber.")
     return _ia_aux(pedido, chave_tokens)
 
 
@@ -1592,6 +1750,29 @@ def _prof_citado(nome: str, conf: dict):
         if palavras & set(slugificar(x["nome"]).split("-")):
             return x
     return None
+
+
+def _passo_mudanca(estado: dict) -> str:
+    """O que fazer quando o paciente quer remarcar ou cancelar uma consulta que ja tem."""
+    mudanca = str(estado.get("mudanca") or "").strip().lower()
+    trava = (" Se a consulta aparecer como [não pode remarcar/cancelar pelo WhatsApp], diga isso com gentileza e passe para a equipe. "
+             "Se não achar a consulta, diga que vai conferir com a equipe e encaminhe.")
+    if mudanca == "cancelar":
+        return ("O paciente quer cancelar: chame consultas_do_paciente. Se só uma consulta bate com o que ele disse, chame "
+                "cancelar_consulta agora, sem perguntar se tem certeza, e confirme que foi cancelada. "
+                "Se houver mais de uma, pergunte qual." + trava)
+    if mudanca != "remarcar":
+        return ""
+    if _tem(estado.get("horario")):
+        return (f"O paciente quer remarcar para {estado.get('quando') if _tem(estado.get('quando')) else 'o dia combinado'}, "
+                f"{estado['horario']}: chame consultas_do_paciente e ver_horarios_livres para esse dia. Se esse horário estiver na "
+                "lista, ele está livre, mesmo que não tenha sido sugerido antes: chame remarcar_consulta agora e confirme dia, data, "
+                "hora e profissional. Se não estiver, diga isso e ofereça até 2 opções da lista." + trava)
+    if _tem(estado.get("quando")):
+        return (f"O paciente quer remarcar para {estado['quando']}: chame consultas_do_paciente e ver_horarios_livres para esse dia "
+                "e ofereça até 2 opções concretas, com dia, data e hora; pergunte só qual prefere." + trava)
+    return ("O paciente quer remarcar: chame consultas_do_paciente e, se puder mudar, diga qual consulta é e pergunte só qual dia e "
+            "período fica melhor." + trava)
 
 
 def proxima_etapa(estado: dict, conf: dict) -> str:
@@ -1613,6 +1794,9 @@ def proxima_etapa(estado: dict, conf: dict) -> str:
             linhas.append(f"{len(linhas) + 1}) O paciente pediu \"{estado['profissional']}\", que não trabalha na clínica: "
                           "diga que não há ninguém com esse nome aqui.")
             estado = {**estado, "profissional": None}
+    if com_agenda and (passo := _passo_mudanca(estado)):
+        linhas.append(f"{len(linhas) + 1}) {passo}")
+        return "\n\nETAPA DESTA RESPOSTA (decidida pelo sistema; siga):\n" + "\n".join(linhas)
     if estado.get("fora_do_agendamento") or estado.get("ja_marcado"):
         if not linhas:
             return ""
@@ -1697,7 +1881,7 @@ async def conversar_ia(system: str, msgs: list, ctx: dict, chave_tokens: str) ->
     """Chama a IA com as ferramentas da agenda (se a clinica tiver agenda) e devolve o texto final."""
     tools = ferramentas_agenda(ctx["conf"])
     msgs_orig, msgs = msgs, list(msgs)
-    textos, revisoes, rascunho, agenda = [], 0, "", []
+    textos, revisoes, rascunho, agenda, obrigar = [], 0, "", [], ""
     etapa = ""
     if CONFERENTE_LIGADO:
         try:
@@ -1706,9 +1890,13 @@ async def conversar_ia(system: str, msgs: list, ctx: dict, chave_tokens: str) ->
         except Exception as e:
             print(f"CLINICA {ctx['slug']} etapas erro: {e}")
     ctx["etapa"] = etapa
+    ficha = system[max(0, system.find("=== A CLÍNICA ===")):]     # daqui para baixo e o que a clinica cadastrou
     system = system + etapa
     for _ in range(8):
         kw = {"tools": tools} if tools else {}
+        if tools and obrigar:
+            kw["tool_choice"] = {"type": "tool", "name": obrigar}
+            obrigar = ""
         if _MODELO_NOVO:
             # modelos da familia 5 pensam por padrao; no WhatsApp a resposta e curta, entao desligamos
             kw["extra_body"] = {"thinking": {"type": "disabled"}}
@@ -1734,11 +1922,25 @@ async def conversar_ia(system: str, msgs: list, ctx: dict, chave_tokens: str) ->
             marcadas = _horas_ja_marcadas(ctx, agenda)
             final, problemas = revisar_resposta(final, conf=ctx.get("conf"), ja_marcadas=marcadas)
             rascunho = final
+            ultima = _texto_msg(msgs_orig[-1]) if msgs_orig else ""
+            graves = [x for x in (confirmou_sem_fazer(final, ctx, msgs_orig), preco_sem_origem(final, ficha, msgs_orig)) if x]
+            if graves and revisoes >= 2:      # insistiu: melhor a equipe responder do que o paciente receber algo falso
+                print(f"CLINICA {ctx['slug']} resposta trocada por encaminhamento: {graves}")
+                ctx.setdefault("revisoes", []).append(graves)
+                return RESPOSTA_SEGURA
+            problemas += graves + [x for x in (negou_sem_consultar(ultima, final, agenda, ctx["conf"]),
+                                               preco_sem_resposta(ultima, final)) if x]
+            obrigar = "" if RE_ENC.search(final) else falta_marcar(ctx, agenda)
+            if obrigar:
+                problemas.append(f"o horário está livre e o paciente já deu tudo: chame {obrigar} agora, sem perguntar mais nada, "
+                                 "e só depois confirme dia, data, hora, profissional e endereço")
             if not problemas and CONFERENTE_LIGADO and revisoes < 2 and final:
                 try:
                     problemas = await asyncio.to_thread(conferir_resposta, etapa, msgs_orig, agenda, final, chave_tokens)
                 except Exception as e:
                     print(f"CLINICA {ctx['slug']} conferente erro: {e}")
+            if revisoes >= 2:
+                obrigar = ""
             if problemas and revisoes < 2 and final:
                 revisoes += 1
                 print(f"CLINICA {ctx['slug']} revisao {revisoes}: {problemas}")
@@ -1901,7 +2103,17 @@ async def webhook_clinica(slug: str, chave: str, request: Request):
     tel = so_digitos(d.get("phone", ""))
     if not tel or "@" in str(d.get("phone", "")):
         return {"status": "ignorado"}
+    if WA.recebida_repetida(d, slug, R):
+        return {"status": "repetida"}
+    try:
+        return await _tratar_mensagem(c, tel_da_conversa(slug, tel), d)
+    except Exception:
+        WA.esquecer_recebida(d, slug, R)     # nao foi tratada: se o provedor mandar de novo, vale
+        raise
 
+
+async def _tratar_mensagem(c: dict, tel: str, d: dict) -> dict:
+    slug = c["slug"]
     texto = (d.get("text") or {}).get("message", "")
     if not texto:
         try:
@@ -2908,7 +3120,7 @@ def painel_agenda_item(iid: str, erro: str = "", msg: str = "", s: dict = Depend
         raise HTTPException(status_code=404)
     dia = _dia(it["data"])
     aviso = (f'<div class="aviso erro">{esc(erro)}</div>' if erro else "") + (f'<div class="aviso">{esc(msg)}</div>' if msg else "")
-    tel = it.get("tel", "")
+    tel = tel_da_conversa(slug, it.get("tel", ""))
     conversa = ""
     if tel and not it.get("sim") and R.exists(K(slug, "conv", tel)):
         conversa = f' · <a href="/painel/conversa/{tel}">ver conversa</a>'
@@ -2956,7 +3168,7 @@ async def _avisar_paciente(s: dict, it: dict, texto: str) -> str:
         return ""
     if not await enviar(c, tel, texto):
         return " Não deu para avisar o paciente pelo WhatsApp: avise por outro meio."
-    registrar_msg(c["slug"], tel, "equipe", texto, autor=_quem(s))
+    registrar_msg(c["slug"], tel_da_conversa(c["slug"], tel), "equipe", texto, autor=_quem(s))
     return " Paciente avisado pelo WhatsApp."
 
 
@@ -4110,7 +4322,7 @@ def raiz(request: Request):
     # no app.agenteassume.com.br a raiz leva ao login; no endereco do Railway continua o status de antes
     if request.headers.get("host", "").startswith("app."):
         return RedirectResponse("/entrar", status_code=303)
-    return {"status": f"{os.environ.get('AGENT_NAME', 'PrimeiraMente')} online"}
+    return {"status": f"{os.environ.get('AGENT_NAME', 'a gente assume')} online"}
 
 
 @router.get("/criar-conta", response_class=HTMLResponse)
@@ -4588,6 +4800,7 @@ def html_admin_etapas() -> str:
 WHATSAPP_VENDAS = so_digitos(os.environ.get("WHATSAPP_VENDAS", "5551974005236"))
 CODIGO_MIN = 10
 CODIGO_TENTATIVAS = 5
+CODIGO_REPETE_SEG = 120  # toque duplo no "Entrar": o mesmo codigo, no mesmo formulario, ainda vale por este tempo
 LEAD_CAMPOS = (("nome", "Clínica"), ("cidade", "Cidade"), ("endereco", "Endereço"), ("horario", "Horário"),
                ("instagram", "Instagram"), ("site", "Site"))
 
@@ -4805,8 +5018,35 @@ def entrar_codigo_get(t: str = "", erro: str = ""):
 
 @router.post("/entrar/codigo")
 async def entrar_codigo_post(t: str = Form(""), codigo: str = Form("")):
+    async with _lock(f"codigo:{t}"):      # toque duplo: o segundo espera o primeiro terminar de criar a conta
+        return await _entrar_com_codigo(t, codigo)
+
+
+def _depois_do_codigo(u: dict):
+    destino = "/primeiro-acesso" if (obter_clinica(u["slug"]) or {}).get("confirmar_dados") else "/painel"
+    return _cookie_login(RedirectResponse(destino, status_code=303), u["email"])
+
+
+def _toque_repetido(t: str, codigo: str) -> dict | None:
+    """O mesmo formulario com o mesmo codigo certo, logo depois de ele ter valido: devolve a conta de quem entrou.
+    Um codigo errado aqui apaga a lembranca, entao nao da para tentar adivinhar."""
+    chave = f"cl:cod_usado:{t}"
+    usado = json.loads(R.get(chave) or "{}")
+    if not usado:
+        return None
+    if not hmac.compare_digest(_hash_codigo(usado["tel"], so_digitos(codigo)), usado["h"]):
+        R.delete(chave)
+        return None
+    u = usuario_por_tel(usado["tel"])
+    c = obter_clinica(u["slug"]) if u else None
+    return u if c and not c.get("desativada") else None
+
+
+async def _entrar_com_codigo(t: str, codigo: str):
     tel = R.get(f"cl:cod_pend:{t}")
     guardado = R.get(f"cl:codigo:{tel}") if tel else None
+    if not tel and (ja_entrou := _toque_repetido(t, codigo)):
+        return _depois_do_codigo(ja_entrou)
     if not tel or not guardado:
         return RedirectResponse("/entrar?erro=" + quote("O código venceu. Peça outro."), status_code=303)
     d = json.loads(guardado)
@@ -4818,6 +5058,7 @@ async def entrar_codigo_post(t: str = Form(""), codigo: str = Form("")):
         R.set(f"cl:codigo:{tel}", json.dumps(d), keepttl=True)
         return RedirectResponse(f"/entrar/codigo?t={quote(t)}&erro=" + quote("Código errado. Confira e tente de novo."), status_code=303)
     R.delete(f"cl:codigo:{tel}", f"cl:cod_pend:{t}")
+    R.set(f"cl:cod_usado:{t}", json.dumps({"tel": tel, "h": d["h"]}), ex=CODIGO_REPETE_SEG)
     u = usuario_por_tel(tel)
     if u:
         c = obter_clinica(u["slug"])
@@ -4830,8 +5071,7 @@ async def entrar_codigo_post(t: str = Form(""), codigo: str = Form("")):
         except Exception as e:
             print(f"EXTRACAO {u['slug']}: {type(e).__name__}: {e}")
     marcar_etapa(u["slug"], "entrou")
-    destino = "/primeiro-acesso" if (obter_clinica(u["slug"]) or {}).get("confirmar_dados") else "/painel"
-    return _cookie_login(RedirectResponse(destino, status_code=303), u["email"])
+    return _depois_do_codigo(u)
 
 
 # ---------- primeiro acesso: confirmar o que a gente ja sabe ----------

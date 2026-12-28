@@ -24,6 +24,7 @@ O painel /admin/whatsapp mostra tudo isso.
 import base64
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -40,6 +41,7 @@ PFX = "wa:"
 MAX_EVENTOS = 1000
 MAX_QUEDAS = 500
 ESTADO_OK = "conectado"
+RECEBIDA_SEG = 2 * 86400   # por quanto tempo lembramos o id de uma mensagem ja recebida
 
 
 def usar_redis(cliente):
@@ -93,13 +95,26 @@ def normalizar_numero(telefone: str) -> str:
 # ------------------------------------------------------------
 # envio
 # ------------------------------------------------------------
+def _registrar_envio(quem: str, resp, mensagem: str):
+    """O provedor devolve o texto enviado na resposta, e ele pode ter codigo de entrada: no log vai so o resultado.
+    Na falha vai o motivo, com o texto da mensagem e qualquer numero de 6 digitos escondidos."""
+    if resp.status_code < 300:
+        print(f"{quem} STATUS: {resp.status_code}")
+        return
+    motivo = resp.text or ""
+    for t in (mensagem, json.dumps(mensagem)[1:-1], json.dumps(mensagem, ensure_ascii=False)[1:-1]):
+        if t:
+            motivo = motivo.replace(t, "[mensagem]")
+    print(f"{quem} STATUS: {resp.status_code} | {re.sub(r'(?<![0-9])[0-9]{6}(?![0-9])', '[codigo]', motivo)[:300]}")
+
+
 async def _enviar_zapi(numero: str, mensagem: str) -> bool:
     inst, tok, ct = _zapi_conf()
     url = f"https://api.z-api.io/instances/{inst}/token/{tok}/send-text"
     async with httpx.AsyncClient(timeout=30) as http:
         resp = await http.post(url, headers={"Content-Type": "application/json", "Client-Token": ct},
                                json={"phone": numero, "message": mensagem})
-    print(f"Z-API STATUS: {resp.status_code} | {resp.text[:300]}")
+    _registrar_envio("Z-API", resp, mensagem)
     return resp.status_code < 300
 
 
@@ -109,7 +124,7 @@ async def _enviar_evolution(numero: str, mensagem: str) -> bool:
         resp = await http.post(f"{base}/message/sendText/{inst}",
                                headers={"Content-Type": "application/json", "apikey": chave},
                                json={"number": numero, "text": mensagem})
-    print(f"EVOLUTION STATUS: {resp.status_code} | {resp.text[:300]}")
+    _registrar_envio("EVOLUTION", resp, mensagem)
     return resp.status_code < 300
 
 
@@ -137,6 +152,27 @@ async def enviar_texto(telefone: str, mensagem: str, via: str | None = None) -> 
 # ------------------------------------------------------------
 # webhook: tudo que chega vira o formato da Z-API, que o resto do codigo ja entende
 # ------------------------------------------------------------
+def _chave_recebida(dados: dict, onde: str) -> str:
+    """Chave da mensagem recebida; vazia se ela nao tem id ou nao traz conteudo (aviso sem texto nao conta)."""
+    mid = str(dados.get("messageId") or "")
+    tem = (dados.get("text") or {}).get("message") or any(
+        dados.get(t) for t in ("audio", "document", "image", "video", "sticker", "location"))
+    return f"wa:recebida:{onde}:{dados.get('phone', '')}:{mid}" if mid and tem else ""
+
+
+def recebida_repetida(dados: dict, onde: str, cliente=None) -> bool:
+    """True se esta mesma mensagem (pelo id do WhatsApp) ja chegou por aqui. O provedor as vezes entrega o aviso duas vezes."""
+    chave = _chave_recebida(dados, onde)
+    return bool(chave) and not (cliente or R).set(chave, "1", nx=True, ex=RECEBIDA_SEG)
+
+
+def esquecer_recebida(dados: dict, onde: str, cliente=None):
+    """Deu erro ao tratar a mensagem: se o provedor mandar de novo, ela vale."""
+    chave = _chave_recebida(dados, onde)
+    if chave:
+        (cliente or R).delete(chave)
+
+
 def eh_evolution(dados: dict) -> bool:
     return isinstance(dados, dict) and "event" in dados and "type" not in dados
 

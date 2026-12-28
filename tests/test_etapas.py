@@ -54,6 +54,20 @@ def test_fora_do_agendamento_so_responde(conf):
     assert "endereço" in e and "única pergunta" not in e
 
 
+def test_remarcar_e_cancelar_tem_passo_proprio(conf):
+    e = CL.proxima_etapa(est(fora_do_agendamento=True, mudanca="cancelar"), conf)
+    assert "cancelar_consulta agora" in e and "sem perguntar se tem certeza" in e
+    e = CL.proxima_etapa(est(fora_do_agendamento=True, mudanca="remarcar"), conf)
+    assert "qual dia e período" in e and "remarcar_consulta" not in e
+    e = CL.proxima_etapa(est(fora_do_agendamento=True, mudanca="remarcar", quando="sexta de manhã"), conf)
+    assert "ver_horarios_livres" in e and "sexta de manhã" in e
+    e = CL.proxima_etapa(est(fora_do_agendamento=True, mudanca="remarcar", quando="sexta", horario="9h"), conf)
+    assert "remarcar_consulta agora" in e and "mesmo que não tenha sido sugerido" in e
+    for x in conf["profissionais"]:
+        x["agenda"] = {"dias": {}, "duracao": 30}
+    assert CL.proxima_etapa(est(fora_do_agendamento=True, mudanca="cancelar"), conf) == ""     # sem agenda, vai para a equipe
+
+
 def test_um_profissional_so_nao_pergunta_motivo_nem_profissional(conf):
     conf["profissionais"] = conf["profissionais"][:1]
     assert "dia e período" in CL.proxima_etapa(est(), conf)

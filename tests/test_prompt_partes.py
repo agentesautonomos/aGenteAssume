@@ -123,3 +123,38 @@ def test_parte1_salva_recebe_o_ajuste_de_15_12(ambiente):
     assert "Tem fidelidade ou taxa de instalação? | Não. Só a mensalidade de R$ 89" in p
     assert "Tem fidelidade? | Não." not in p and p == open("nichos_padrao/parte1.txt", encoding="utf-8").read().strip()
     assert ambiente.get(NI.CHAVE_PARTE1) == p
+
+
+# ---------- dados da clínica de exemplo não vão para a clínica de verdade ----------
+MANUAL = """## Regras do atendimento
+Nunca indique remédio. "A consulta custa R$ 150."
+## Clínica AGA: a ficha da demonstração
+Clareamento | a partir de R$ 900
+### Mais dados
+Dr. Paulo
+## As 50 perguntas, respondidas pela Clínica AGA
+Atende Amil? | Atendemos sim
+## Gatilhos de oportunidade
+Família junto
+## Modo demonstração
+Oi! Aqui é da Clínica AGA."""
+
+
+def test_capitulos_da_demonstracao_ficam_fora_da_clinica_de_verdade(conf):
+    NI.salvar_parte1("TOM")
+    n = NI.obter_nicho("dentistas")
+    n["parte3"] = MANUAL
+    NI.salvar_nicho(n)
+    p = CL.montar_prompt(CLINICA, conf)
+    assert "Nunca indique remédio" in p and "Família junto" in p
+    for x in ("R$ 900", "Dr. Paulo", "Atendemos sim", "Clínica AGA"):
+        assert x not in p
+    assert p.index("FIM DA PARTE 3") < p.index("são só exemplos") < p.index("=== A CLÍNICA ===")
+    assert NI.obter_nicho("dentistas")["parte3"] == MANUAL                 # o texto salvo não muda
+
+
+def test_preco_que_nao_esta_na_ficha_e_barrado():
+    ficha = "Primeiro preço: Avaliação R$ 150\nLimpeza 1.200 reais"
+    assert not CL.preco_sem_origem("A avaliação custa R$ 150,00.", ficha, [])
+    assert "R$ 900" in CL.preco_sem_origem("Clareamento a partir de R$ 900.", ficha, [])
+    assert not CL.preco_sem_origem("R$ 300? Vou confirmar.", ficha, [{"role": "user", "content": "é R$ 300 mesmo?"}])

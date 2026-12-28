@@ -484,11 +484,21 @@ def pode_mudar(conf: dict, it: dict) -> str:
     return ""
 
 
+def tel_unico(tel: str) -> str:
+    """Um numero so para as duas formas do mesmo celular. A equipe digita com o 9 extra e o WhatsApp, em muitos DDDs,
+    entrega sem ele: 55 51 99999-8888 e 55 51 9999-8888 sao a mesma pessoa. Fixo (2 a 5) fica como esta."""
+    d = re.sub(r"\D", "", tel or "")
+    if len(d) == 12 and d.startswith("55") and d[4] in "6789":
+        d = d[:4] + "9" + d[4:]
+    return d
+
+
 def consultas_do_tel(slug: str, tel: str, sim: bool = False) -> list:
     hoje = agora_local().date()
-    tel = re.sub(r"\D", "", tel or "")
+    tel = tel_unico(tel)
     itens = listar(slug, hoje, hoje + timedelta(days=365), sim)
-    return [x for x in itens if x.get("tipo") == "consulta" and x.get("tel") == tel and x.get("sim", False) == sim]
+    return [x for x in itens if x.get("tipo") == "consulta" and tel_unico(x.get("tel") or "") == tel
+            and x.get("sim", False) == sim]
 
 
 def apagar_simulacao(slug: str):
