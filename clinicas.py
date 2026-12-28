@@ -1499,6 +1499,24 @@ def nao_disse_que_nao_atende(resposta: str, ctx: dict) -> str:
             f"diga isso e ofereça o próximo dia de {x['nome']} ({x['atende']})")
 
 
+_MESES = ("janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro")
+
+
+def feriado_sem_avisar(pedido: str, resposta: str, conf: dict) -> str:
+    """O paciente pediu um dia de feriado em que a clínica não abre e a mensagem ofereceu outro sem explicar."""
+    if RE_ENC.search(resposta) or re.search(r"feriado|n[ãa]o (?:\w+ )?(?:atende|abre|abrimos|funciona)|fechad", resposta, re.I):
+        return ""
+    hoje = agora().date()
+    datas = [_data_de(int(a), int(b), hoje) for a, b in _RE_DATA.findall(pedido)]
+    datas += [_data_de(int(a), _MESES.index(m.lower().replace("marco", "março")) + 1, hoje)
+              for a, m in re.findall(r"\b(\d{1,2}) de (" + "|".join(_MESES) + r"|marco)\b", pedido, re.I)]
+    for d in datas:
+        if d and d >= hoje and AG.fecha_no_feriado(conf, d):
+            return (f"o paciente pediu {d.strftime('%d/%m')}, que é feriado ({AG.feriado(d)}), e a mensagem não diz isso: "
+                    "comece dizendo que é feriado e que a clínica não atende nesse dia")
+    return ""
+
+
 def cancelou_sem_avisar(resposta: str, ctx: dict) -> str:
     """Cancelou na agenda e a mensagem não conta isso ao paciente."""
     feitas = [m for m in ctx.get("mudancas", []) if m["acao"] == "cancelada"]
@@ -2103,6 +2121,7 @@ async def conversar_ia(system: str, msgs: list, ctx: dict, chave_tokens: str) ->
             problemas += graves + [x for x in (negou_sem_consultar(ultima, final, agenda, ctx["conf"]),
                                                preco_sem_resposta(ultima, final), cancelou_sem_avisar(final, ctx),
                                                perguntou_pagamento(final, msgs_orig), sem_nome, nao_disse_que_nao_atende(final, ctx),
+                                               feriado_sem_avisar(ultima, final, ctx["conf"]),
                                                ofereceu_sem_consultar(final, agenda, msgs_orig, ficha, marcadas, ctx["conf"])) if x]
             obrigar = "" if RE_ENC.search(final) else falta_marcar(ctx, agenda)
             if obrigar:

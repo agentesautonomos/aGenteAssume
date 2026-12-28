@@ -287,3 +287,14 @@ def test_painel_avisa_o_que_falta_na_ativacao(conf):
     assert "o preço da consulta" in h and "faixa erro" in h and "/painel/configuracoes" in h
     CL.salvar_conf("clinica-faixa", {**CL.obter_conf("clinica-faixa"), **cheia})
     assert CL.html_faixa_ativacao({"slug": "clinica-faixa"}) == ""
+
+
+def test_dia_pedido_e_feriado(conf, relogio):
+    import datetime as dt
+    relogio.ajustar(dt.datetime(2026, 12, 20, 13, 0, tzinfo=dt.timezone.utc))
+    oferta = "Segunda, 28/12, às 8h ou às 17h30, com a Dra. Ana. Qual você prefere?"
+    for pedido in ("Tem horário dia 25 de dezembro?", "Tem horário 25/12?"):
+        assert "feriado" in CL.feriado_sem_avisar(pedido, oferta, conf)
+        assert not CL.feriado_sem_avisar(pedido, "Dia 25 é feriado. " + oferta, conf)
+        assert not CL.feriado_sem_avisar(pedido, oferta, {**conf, "atende_feriados": "1"})
+    assert not CL.feriado_sem_avisar("Tem horário 28/12?", oferta, conf)
