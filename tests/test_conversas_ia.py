@@ -220,7 +220,7 @@ def _usar_textos_do_po():
         NI.salvar_nicho(n)
 
 
-REPETIR = max(1, int(os.environ.get("REPETIR") or 1))
+REPETIR = max(1, int(os.environ.get("REPETIR") or 1))      # para rodar so algumas: pytest -m ia -k "preco or cancelar"
 _RODADAS = [(f"{c[0]}#{i + 1}" if REPETIR > 1 else c[0], *c[1:]) for i in range(REPETIR) for c in CENARIOS]
 
 

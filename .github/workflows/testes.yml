@@ -18,6 +18,10 @@ on:
         description: "Quantas vezes rodar cada conversa (a IA varia de uma vez para outra)"
         type: string
         default: "1"
+      somente:
+        description: "Rodar só estas conversas (ex.: preco or cancelar); vazio = todas"
+        type: string
+        default: ""
       parte3:
         description: "Parte 3 de dentistas em gzip+base64 (só existe no admin; vazio = roda sem ela)"
         type: string
@@ -60,13 +64,14 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CLINICA_MODEL: ${{ inputs.modelo }}
           REPETIR: ${{ inputs.repeticoes }}
+          SOMENTE: ${{ inputs.somente }}
         run: |
           if [ -z "$CLINICA_MODEL" ]; then unset CLINICA_MODEL; fi
           if [ -z "$ANTHROPIC_API_KEY" ]; then
             echo "::error::O secret ANTHROPIC_API_KEY não chegou ao teste. Cadastre em Settings > Secrets and variables > Actions > aba Secrets > Repository secrets, com esse nome exato."
             exit 1
           fi
-          pytest -m ia -v -rA -s
+          pytest -m ia -v -rA -s -k "$SOMENTE"
       - name: Guardar o relatório
         if: always()
         uses: actions/upload-artifact@v4

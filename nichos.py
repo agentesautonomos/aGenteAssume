@@ -163,6 +163,20 @@ def nicho_do_arquivo(nome_arquivo: str | None) -> dict | None:
     return n if n and R.sismember("cl:nichos", n["id"]) else None
 
 
+def parte3_do_atendimento(texto: str, ficticio: str = "") -> str:
+    """Parte 3 sem os capítulos que são da demonstração (ficha, perguntas respondidas e roteiro do negócio fictício).
+    O próprio manual diz que aqueles dados são de exemplo: numa clínica de verdade eles viravam preço dito a paciente.
+    O texto salvo não muda; só não vai para o assistente das clínicas. Capítulo = linha que começa com "## "."""
+    marca = re.compile(r"demonstra[çc]" + (f"|{re.escape(ficticio)}" if ficticio else ""), re.I)
+    fica, dentro = [], True
+    for linha in (texto or "").split("\n"):
+        if linha.startswith("## "):
+            dentro = not marca.search(linha)
+        if dentro:
+            fica.append(linha)
+    return "\n".join(fica).strip()
+
+
 _MARCADORES = ("negócio", "negocio", "NEGÓCIO", "NEGOCIO", "Negócio", "Negocio")
 
 

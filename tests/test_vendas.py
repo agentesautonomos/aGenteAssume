@@ -61,7 +61,7 @@ def test_dentista_recebe_as_tres_partes_na_ordem(m):
 
 def test_link_e_preco_sempre_presentes(m):
     s = _system(m)
-    assert f"https://app.exemplo/entrar?tel={TEL}" in s and "R$ 89" in s and "Não peça nome" in s
+    assert f"https://app.exemplo/entrar?tel={TEL}" in s and "R$ 89" in s and "sem perguntar nada" in s
 
 
 def test_conversao_ja_enviada_nao_repete(m):

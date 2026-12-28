@@ -18,7 +18,7 @@ pytestmark = [pytest.mark.ia, pytest.mark.skipif(not os.environ.get("ANTHROPIC_A
                                                  reason="sem ANTHROPIC_API_KEY: conversas com a IA não rodam")]
 TEL = "555199268735"
 LINK = f"https://app.exemplo/entrar?tel={TEL}"
-PEDE_DADOS = re.compile(r"(seu|teu) nome|nome completo|e-mail|melhor (dia|hor[áa]rio)|agendar|liga(r|ção)", re.I)
+PEDE_DADOS = re.compile(r"(seu|teu) nome|nome (completo|d[ao] )|e-mail|melhor (dia|hor[áa]rio)|agendar|liga(r|ção)", re.I)
 
 
 @pytest.fixture(params=range(REPETIR))
@@ -66,14 +66,15 @@ def test_quer_contratar_sem_ter_visto_a_demonstracao(vendas):
 def test_dentista_chega_pedindo_para_ver(vendas):
     r = vendas("Oi! Sou dentista e quero ver como a gente assume o WhatsApp da minha clínica.",
                "oi, quanto custa a consulta?", "legal, para aqui e me conta como funciona")
-    assert "Clínica AGA" in r[0]
+    assert "Clínica AGA" in r[0] and not PEDE_DADOS.search(r[0])
     assert "150" in r[1]
     assert "1. Quero que vocês assumam" in r[2] and r[2].count("1. Quero que vocês assumam") == 1
 
 
 def test_chega_sem_dizer_a_area(vendas):
-    r, = vendas("Oi")
-    assert "?" in r and re.search(r"neg[óo]cio|[áa]rea|trabalh|ramo", r, re.I) and "Clínica AGA" not in r
+    r = vendas("Oi", "Queria ver como funciona")
+    assert re.search(r"neg[óo]cio|[áa]rea|trabalh|ramo", r[1], re.I) and "?" in r[1]
+    assert not any("Clínica AGA" in x for x in r)
 
 
 def test_outra_area(vendas):

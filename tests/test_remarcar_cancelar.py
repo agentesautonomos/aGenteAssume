@@ -156,3 +156,49 @@ def test_pedir_confirmacao_e_apontado(conf, frase):
 def test_avisar_que_marcou_nao_e_pedir_confirmacao(conf):
     for frase in ("Já marquei para você. Até sexta!", "Sua consulta foi cancelada. Quer marcar outro dia?"):
         assert not any("licença" in p for p in CL.revisar_resposta(frase, conf=conf)[1])
+
+
+# ---------- dizer que fez sem fazer ----------
+def test_confirmar_cancelamento_que_nao_aconteceu(conf):
+    it = marcar(conf)
+    ctx = {**ctx_de(conf), "estado": {"mudanca": "cancelar"}}
+    fala = "Cancelado! Sua consulta de quinta 26/11 às 9h foi cancelada.\n\nQuer marcar outra?"
+    assert "cancelar_consulta" in CL.confirmou_sem_fazer(fala, ctx, [])
+    CL.executar_ferramenta("cancelar_consulta", {"consulta": it["id"]}, ctx)
+    assert CL.confirmou_sem_fazer(fala, ctx, []) == ""
+
+
+def test_confirmar_marcacao_que_nao_aconteceu(conf):
+    ctx = ctx_de(conf)
+    assert "marcar_consulta" in CL.confirmou_sem_fazer("Pronto, consulta marcada para quinta 26/11 às 9h.", ctx, [])
+    marcar(conf)
+    assert CL.confirmou_sem_fazer("Sua consulta está marcada para quinta 26/11 às 9h.", ctx, []) == ""
+
+
+def test_falar_de_cancelamento_antigo_nao_manda_cancelar_outra(conf):
+    marcar(conf)
+    ctx = {**ctx_de(conf), "estado": {"mudanca": None}}
+    assert CL.confirmou_sem_fazer("A de segunda foi cancelada pela clínica.", ctx, []) == ""
+
+
+def test_sem_o_codigo_usa_a_unica_consulta_dele(conf):
+    marcar(conf)
+    r = CL.executar_ferramenta("remarcar_consulta", {"consulta": "a de quinta 26/11 às 9h", "profissional": "Dra. Ana Souza",
+                                                     "data": "2026-11-27", "hora": "09:00"}, ctx_de(conf))
+    assert "Consulta remarcada" in r
+    marcar(conf, hora="10:00")                                              # agora são duas: precisa do código
+    r = CL.executar_ferramenta("cancelar_consulta", {"consulta": "a de quinta"}, ctx_de(conf))
+    assert "Consulta não encontrada" in r
+
+
+def test_insistiu_em_confirmar_sem_fazer_vai_para_a_equipe(conf, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace as N
+    marcar(conf)
+    monkeypatch.setattr(CL, "ler_estado", lambda *a: {"mudanca": "cancelar", "fora_do_agendamento": True})
+    monkeypatch.setattr(CL, "conferir_resposta", lambda *a: [])
+    resp = N(content=[N(type="text", text="Cancelado! Sua consulta foi cancelada.")], stop_reason="end_turn",
+             usage=N(input_tokens=1, output_tokens=1))
+    monkeypatch.setattr(CL, "claude", lambda: N(messages=N(create=lambda **k: resp)))
+    r = asyncio.run(CL.conversar_ia("s", [{"role": "user", "content": "cancela"}], ctx_de(conf), "tk"))
+    assert "[ENCAMINHAR:" in r and "Cancelado" not in r

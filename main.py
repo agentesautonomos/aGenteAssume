@@ -1322,13 +1322,23 @@ def bloco_vendas(telefone: str, nicho) -> str:
         "A Parte 2 é a sequência de quando a gente procura o negócio, e o SISTEMA envia a isca e as mensagens dos ramos. "
         "Se a pessoa chegou por conta própria, não mande nada disso.",
     ]
+    ficticio = ""
     if nicho:
-        linhas.append("Se a pessoa quiser ver como funciona na prática, siga o \"Modo demonstração\" da Parte 3.")
-    elif not (obter_lead_info(telefone).get("nicho_texto") or "").strip():
-        linhas.append("Você ainda não sabe qual é o negócio desta pessoa. Responda o que ela perguntou e termine perguntando "
-                      "qual é o negócio dela. Só comece a demonstração depois de saber.")
+        import nichos as NI
+        ficticio = (NI.nicho_do_arquivo(nicho) or {}).get("ficticio") or ""
+    if ficticio:
+        linhas.append(f"DEMONSTRAÇÃO: quando a pessoa pedir para ver, a sua próxima mensagem já é a abertura do \"Modo demonstração\" da "
+                      f"Parte 3: avise que a partir de agora você é a {ficticio}, com dados de exemplo, e peça para ela mandar a primeira "
+                      f"mensagem como cliente. Dali em diante, responda como a {ficticio}, com a ficha da Parte 3, até ela pedir para parar. "
+                      "Durante a demonstração, pergunta de preço é sobre a consulta ou o serviço do exemplo, não sobre a mensalidade.")
+    elif not nicho and not (obter_lead_info(telefone).get("nicho_texto") or "").strip():
+        linhas.append("Você ainda não sabe qual é o negócio desta pessoa. Se ela só cumprimentou, cumprimente. Se perguntou algo, "
+                      "responda e termine perguntando qual é o negócio dela. Só comece a demonstração depois de saber.")
+    linhas.append("Não pergunte o nome do negócio, o nome da pessoa nem as dificuldades dela, e não comece a ativação (as 7 confirmações) "
+                  "por aqui: isso acontece depois que ela entra pelo link.")
     linhas += [
-        "Quando a pessoa quiser contratar (disser que quer, ou responder 1 depois das opções), mande este link: "
+        "CONTRATAR: quando a pessoa disser que quer contratar, ou responder 1 depois das opções, mande na mesma hora este link, "
+        "sem oferecer demonstração antes e sem perguntar nada: "
         f"{link_contratar(telefone)} . Nele ela entra com o próprio WhatsApp, paga e conecta. Não peça nome, e-mail, telefone "
         "nem horário: não existe reunião, ligação nem visita para contratar.",
         f"Preço de hoje, para quando perguntarem: {texto_preco()}. Se outro texto disser outro valor, vale este.",
@@ -1336,8 +1346,9 @@ def bloco_vendas(telefone: str, nicho) -> str:
     if r.get(f"{PITCH_ENVIADO}{telefone}"):
         linhas.append("A mensagem de conversão com as opções 1 e 2 já foi enviada: não repita.")
     else:
-        linhas.append("Quando a pessoa pedir para sair da demonstração ou para saber como contratar depois dela, escreva só a frase "
-                      "de troca de papel e termine com [CONVERSAO]: o SISTEMA manda a mensagem de conversão com as opções 1 e 2.")
+        linhas.append("FIM DA DEMONSTRAÇÃO: quando a pessoa pedir para parar ou para saber como funciona, escreva só "
+                      f"\"Essa foi a {ficticio or 'demonstração'} atendendo.\" e termine com [CONVERSAO], sem explicar o serviço nessa "
+                      "mensagem: o SISTEMA manda logo depois a mensagem de conversão com as opções 1 e 2.")
     return "\n".join(linhas) + "\n=== FIM ===\n"
 
 
