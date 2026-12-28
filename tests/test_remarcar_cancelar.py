@@ -202,3 +202,40 @@ def test_insistiu_em_confirmar_sem_fazer_vai_para_a_equipe(conf, monkeypatch):
     monkeypatch.setattr(CL, "claude", lambda: N(messages=N(create=lambda **k: resp)))
     r = asyncio.run(CL.conversar_ia("s", [{"role": "user", "content": "cancela"}], ctx_de(conf), "tk"))
     assert "[ENCAMINHAR:" in r and "Cancelado" not in r
+
+
+# ---------- o paciente já deu tudo: marcar em vez de perguntar ----------
+LIVRE = "ver_horarios_livres({}) -> Horários livres:\nquinta 26/11 [2026-11-26]: 09:00, 17:00\nSUGESTÃO: 8h"
+TUDO = {"profissional": "Dra. Ana", "horario": "17h", "nome": "Marcos", "convenio": "particular"}
+
+
+def test_falta_marcar_so_quando_esta_livre_e_tem_tudo(conf):
+    def falta(agenda=(LIVRE,), **e):
+        return CL.falta_marcar({**ctx_de(conf), "estado": {**TUDO, **e}}, list(agenda))
+    assert falta() == "marcar_consulta"
+    assert falta(horario="8h") == ""                      # não está na lista de livres
+    assert falta(nome=None) == falta(convenio=None) == falta(convenio="Amil") == falta(profissional="tanto faz") == ""
+    assert falta(agenda=[LIVRE, "marcar_consulta({}) -> Consulta marcada"]) == ""
+    assert falta(ja_marcado=True) == falta(mudanca="cancelar") == ""
+    assert falta(mudanca="remarcar", horario="9h") == ""  # sem consulta para remarcar
+    marcar(conf)
+    assert falta(mudanca="remarcar", horario="9h", nome=None) == "remarcar_consulta"
+
+
+def test_pergunta_de_preco_nao_pode_ficar_sem_resposta():
+    assert CL.preco_sem_resposta("Quanto custa um clareamento?", "Tenho hoje às 14h. Qual prefere?")
+    assert not CL.preco_sem_resposta("Quanto custa a consulta?", "A consulta custa R$ 150.")
+    assert not CL.preco_sem_resposta("Quanto custa?", "Vou confirmar. [ENCAMINHAR: preço]")
+
+
+def test_so_mostra_horario_de_quem_atende_o_caso(conf):
+    ctx = {**ctx_de(conf), "estado": {"quem_atende": ["Dra. Ana Souza"]}}
+    r = CL.executar_ferramenta("ver_horarios_livres", {"data_inicial": "2026-11-26", "dias": 1}, ctx)
+    assert "Dra. Ana" in r and "Fabio" not in r
+    ctx["estado"] = {"quem_atende": ["Dr. Ninguém"]}
+    assert "Fabio" in CL.executar_ferramenta("ver_horarios_livres", {"data_inicial": "2026-11-26", "dias": 1}, ctx)
+
+
+def test_marca_de_encaminhar_escrita_errado_e_negrito(conf):
+    assert CL.interpretar_resposta("Já aviso.\n[ENCAMINHER: urgência]")[1] == "urgência"
+    assert CL.revisar_resposta("Tenho **quinta 26/11 às 9h**.", conf=conf)[0] == "Tenho *quinta 26/11 às 9h*."

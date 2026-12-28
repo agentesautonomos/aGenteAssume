@@ -408,18 +408,23 @@ def obter_oi_texto(nid: str | None = None) -> str:
     return NI.textos_prospeccao(nid)["isca"]
 
 
-def nicho_do_lead(lead: dict) -> str:
-    """Id do nicho cadastrado que bate com o nicho digitado na importacao (sem IA). Sem acerto: dentistas."""
+def _nicho_pelas_palavras(texto: str) -> str | None:
+    """Arquivo do nicho cujo nome aparece no texto ("sou dentista" -> nicho_dentistas), sem gastar IA."""
     import nichos as NI
     def palavras(t):
         return {w.rstrip("s") for w in re.sub(r"[^a-z0-9]+", " ", _sem_acento(t or "")).split() if len(w) >= 4}
-    alvo = palavras(lead.get("nicho_texto"))
-    if alvo:
-        for nome in listar_nichos_disponiveis():
-            nid = nome[len(NICHO_ARQUIVO_PREFIX):]
-            if alvo & (palavras(nid) | palavras((NI.obter_nicho(nid) or {}).get("nome"))):
-                return nid
-    return NI.NICHO_PADRAO
+    alvo = palavras(texto)
+    achados = [nome for nome in (listar_nichos_disponiveis() if alvo else {})
+               if alvo & (palavras(nome[len(NICHO_ARQUIVO_PREFIX):])
+                          | palavras((NI.obter_nicho(nome[len(NICHO_ARQUIVO_PREFIX):]) or {}).get("nome")))]
+    return achados[0] if achados else None
+
+
+def nicho_do_lead(lead: dict) -> str:
+    """Id do nicho cadastrado que bate com o nicho digitado na importacao (sem IA). Sem acerto: dentistas."""
+    import nichos as NI
+    nome = _nicho_pelas_palavras(lead.get("nicho_texto") or "")
+    return nome[len(NICHO_ARQUIVO_PREFIX):] if nome else NI.NICHO_PADRAO
 
 
 def _tp(fl: dict | None) -> dict:
@@ -1398,7 +1403,7 @@ async def chamar_claude(telefone: str, mensagem_usuario: str) -> str:
                 r.set(f"{LEAD_INFO_PREFIX}{telefone}", json.dumps(_info))
         if not nicho and not _info.get("sem_script"):
             try:
-                nicho = classificar_nicho(telefone, mensagem_usuario)
+                nicho = _nicho_pelas_palavras(mensagem_usuario) or classificar_nicho(telefone, mensagem_usuario)
             except Exception as e:
                 print(f"ERRO ao classificar nicho: {e}")
                 nicho = None
@@ -1418,7 +1423,7 @@ async def chamar_claude(telefone: str, mensagem_usuario: str) -> str:
     registrar_tokens(telefone, resposta.usage)
     r.delete(f"{CONTATO_PEND_PREFIX}{telefone}")
 
-    texto_bot = resposta.content[0].text
+    texto_bot = re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", r"*\1*", resposta.content[0].text)     # negrito do WhatsApp
     partes = ([prefixo_demora] if prefixo_demora else []) + [texto_bot]
     pitch = pitch_final_se_acabou(telefone, texto_bot)
     _chave_fl, _fl = obter_flow(telefone)

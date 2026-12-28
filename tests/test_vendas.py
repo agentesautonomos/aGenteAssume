@@ -88,3 +88,9 @@ def test_primeiro_contato_nao_cita_o_nome_antigo(m):
 def test_falar_em_consulta_nao_vira_interessado(m):
     _system(m, "quero marcar uma consulta")
     assert not m.r.keys(f"{m.CONSULTA_PREFIX}*")
+
+
+def test_dentista_que_chega_sozinho_ja_entra_no_nicho(m):
+    s = _system(m, "Oi! Sou dentista e quero ver como a gente assume o WhatsApp da minha clínica.")
+    assert "MANUAL da Clínica AGA" in s and "você é a Clínica AGA" in s
+    assert m._nicho_pelas_palavras("tenho uma oficina mecânica") is None

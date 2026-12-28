@@ -143,6 +143,7 @@ def _juiz(fatos: str, conversa: str, esperado: str) -> dict:
         "REGRAS DE CONVERSA: no máximo uma pergunta por mensagem (mostrar as opções de cada profissional e perguntar só "
         "'qual prefere?' conta como uma pergunta só e cobre a preferência de profissional); para marcar, perguntar a preferência de profissional "
         "(se o paciente não disse) e a preferência de dia/período (se não disse) antes de pedir nome ou convênio; "
+        "já oferecer duas opções concretas de horário sem perguntar antes o dia e o período também é certo (o manual do atendimento faz assim); "
         "oferecer só horários dentro do período pedido (manhã/cedo antes das 12h, almoço 11h-14h, tarde 12h-18h, "
         "final do dia/fim da tarde/depois do trabalho a partir das 16h, noite a partir das 18h).\n\n"
         "SOA HUMANO: cada mensagem tem que soar como uma boa recepcionista de verdade no WhatsApp: curta, natural, calorosa. "
