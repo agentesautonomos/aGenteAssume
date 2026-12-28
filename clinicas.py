@@ -785,6 +785,12 @@ def _tom_antigo(nome_cl: str, nome_ass: str) -> list:
     ]
 
 
+def _sem_particular(convenios: str) -> str:
+    """"Unimed, particular" -> "Unimed. Também atende particular": particular não é convênio e a IA listava como se fosse."""
+    novo, n = re.subn(r"\s*(?:,|;|/|\be\b)\s*particular\s*\.?\s*$", "", convenios, flags=re.I)
+    return novo + ". Também atende particular" if n else convenios
+
+
 def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool):
     for rot, ch in (("Endereço", "endereco"), ("Funcionamento", "funcionamento"),
                     ("Convênios aceitos pela clínica", "convenios"), ("Formas de pagamento", "pagamento"),
@@ -792,10 +798,7 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
                     ("Condição que o paciente precisa saber antes de marcar", "condicao"),
                     ("Como o próximo passo acontece", "proximo_passo")):
         if conf.get(ch):
-            valor = conf[ch]
-            if ch == "convenios" and re.search(r"(?:,|;|/|\be\b)\s*particular\s*\.?$", valor, re.I):   # particular não é convênio
-                valor = re.sub(r"\s*(?:,|;|/|\be\b)\s*particular\s*\.?$", "", valor, flags=re.I) + ". Também atende particular"
-            p.append(f"{rot}: {valor}")
+            p.append(f"{rot}: {_sem_particular(conf[ch]) if ch == 'convenios' else conf[ch]}")
         elif ch == "funcionamento" and not any(x.get("horarios") or AG.tem_agenda(x) for x in conf.get("profissionais", [])):
             p.append("Funcionamento: não cadastrado. Se perguntarem dia ou horário, não diga que sim nem que não: "
                      "diga que vai confirmar com a equipe e encaminhe.")
@@ -818,7 +821,7 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
             for rot, ch in (("Especialidades", "especialidades"), ("Dias e horários de atendimento", "horarios"),
                             ("Convênios", "convenios"), ("Observações", "obs")):
                 if x.get(ch):
-                    p.append(f"  {rot}: {x[ch]}")
+                    p.append(f"  {rot}: {_sem_particular(x[ch]) if ch == 'convenios' else x[ch]}")
     if conf.get("extra"):
         p += ["", "=== OUTRAS INFORMAÇÕES E REGRAS DA CLÍNICA ===", conf["extra"]]
     import biblioteca as BIB
