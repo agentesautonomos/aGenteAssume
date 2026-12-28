@@ -793,9 +793,14 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
                     ("Como o próximo passo acontece", "proximo_passo")):
         if conf.get(ch):
             p.append(f"{rot}: {conf[ch]}")
+            if ch == "convenios" and re.search("particular", conf[ch], re.I):
+                p.append("(Particular não é convênio: ao dizer os convênios, não cite.)")
         elif ch == "funcionamento" and not any(x.get("horarios") or AG.tem_agenda(x) for x in conf.get("profissionais", [])):
             p.append("Funcionamento: não cadastrado. Se perguntarem dia ou horário, não diga que sim nem que não: "
                      "diga que vai confirmar com a equipe e encaminhe.")
+    if tem_parte3 and not conf.get("primeiro_preco") and not re.search(r"R\$|\breais\b", str(conf), re.I):
+        p.append("Preço: nenhum cadastrado. Não fale de valor por conta própria, nem da consulta. Se o paciente perguntar, "
+                 "diga que vai confirmar e inclua a linha [ENCAMINHAR: ...].")
     if conf.get("emoji"):
         p.append("Emoji: o dono permite usar emoji, com moderação (no máximo um por mensagem).")
     elif NI.obter_parte1().strip():
@@ -1288,6 +1293,8 @@ def executar_ferramenta(nome: str, ent: dict, ctx: dict) -> str:
             return _sem_horario(slug, conf, prof, ini, dias, sim, periodo)
         faltam = [ini + timedelta(days=i) for i in range(dias)]
         faltam = [d for d in faltam if d not in res and AG.intervalos_do_dia(prof, d.weekday())]
+        if not AG.intervalos_do_dia(prof, ini.weekday()):
+            linhas.append(f"{nome_conversa(prof['nome'])} não atende em dia de {DIAS_FALA[ini.weekday()]}: se o paciente pediu esse dia, diga isso.")
         if faltam:
             linhas.append("Sem horário (dias em que atende): " + _txt_motivos(_motivos(slug, conf, prof, faltam, sim)))
         if ini == hoje:
@@ -1461,6 +1468,18 @@ def cancelou_sem_avisar(resposta: str, ctx: dict) -> str:
     return f"a consulta foi cancelada na agenda ({feitas[-1]['antes']}) e a mensagem não diz isso: comece confirmando o cancelamento"
 
 
+def ofereceu_sem_consultar(resposta: str, agenda: list, msgs: list, ficha: str, marcadas: set, conf: dict) -> str:
+    """Horário que não veio da agenda nem da conversa nem do cadastro: a IA inventou."""
+    if not AG.profs_com_agenda(conf) or any(x.startswith("ver_horarios_livres(") for x in agenda):
+        return ""
+    horas = lambda t: {(int(a), int(b or c or 0)) for a, b, c in _RE_HORA.findall(t)}
+    conhecidas = set(marcadas) | horas("\n".join([ficha, *agenda, *(_texto_msg(m) for m in msgs)]))
+    fala = "\n".join(l for l in resposta.split("\n") if not l.strip().startswith("["))
+    if not horas(fala) - conhecidas:
+        return ""
+    return "ofereceu horário sem olhar a agenda: chame ver_horarios_livres antes ou, se o paciente não pediu horário, não ofereça nenhum"
+
+
 def nome_completo(estado: dict, msgs: list) -> dict:
     """Para marcar é preciso o nome completo (Parte 3). Só o primeiro nome conta como nome depois que ele já foi pedido."""
     if not _tem(estado.get("nome")) or len(str(estado["nome"]).split()) > 1:
@@ -1472,7 +1491,7 @@ def nome_completo(estado: dict, msgs: list) -> dict:
 
 def campo_sem_preencher(resposta: str) -> str:
     """"A consulta custa {valor da ficha}": campo do manual que a IA esqueceu de trocar."""
-    m = re.search(r"\{[^{}\n]*\}", resposta)
+    m = re.search(r"\{[^{}\n]*\}|R\$\s*[^\W\d][^.,;\n]*|\bvalor (?:da ficha|n[ãa]o cadastrado|que a cl[íi]nica \w+)", resposta, re.I)
     return "" if not m else (f"deixou o campo {m.group(0)} sem preencher: escreva o valor que está nas informações da clínica ou, se não "
                              "houver, diga que vai confirmar com a equipe e inclua a linha [ENCAMINHAR: ...]")
 
@@ -1983,6 +2002,8 @@ async def conversar_ia(system: str, msgs: list, ctx: dict, chave_tokens: str) ->
                 return rascunho
             marcadas = _horas_ja_marcadas(ctx, agenda)
             final, problemas = revisar_resposta(final, conf=ctx.get("conf"), ja_marcadas=marcadas)
+            if any(m["acao"] == "cancelada" for m in ctx.get("mudancas", [])):
+                problemas = [x for x in problemas if not x.startswith("pediu licença")]   # já cancelou: perguntar se quer outro dia é oferta
             rascunho = final
             ultima = _texto_msg(msgs_orig[-1]) if msgs_orig else ""
             graves = [x for x in (confirmou_sem_fazer(final, ctx, msgs_orig), preco_sem_origem(final, ficha, msgs_orig), campo_sem_preencher(final),
@@ -1992,7 +2013,8 @@ async def conversar_ia(system: str, msgs: list, ctx: dict, chave_tokens: str) ->
                 ctx.setdefault("revisoes", []).append(graves)
                 return RESPOSTA_SEGURA
             problemas += graves + [x for x in (negou_sem_consultar(ultima, final, agenda, ctx["conf"]),
-                                               preco_sem_resposta(ultima, final), cancelou_sem_avisar(final, ctx)) if x]
+                                               preco_sem_resposta(ultima, final), cancelou_sem_avisar(final, ctx),
+                                               ofereceu_sem_consultar(final, agenda, msgs_orig, ficha, marcadas, ctx["conf"])) if x]
             obrigar = "" if RE_ENC.search(final) else falta_marcar(ctx, agenda)
             if obrigar:
                 problemas.append(f"o horário está livre e o paciente já deu tudo: chame {obrigar} agora, sem perguntar mais nada, "

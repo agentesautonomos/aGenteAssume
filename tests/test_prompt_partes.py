@@ -186,7 +186,18 @@ def test_demonstracao_tem_lugar_proprio_e_nunca_vai_para_a_clinica(conf):
 
 def test_campo_entre_chaves_nao_sai_para_o_paciente():
     assert "{valor da ficha}" in CL.campo_sem_preencher("A consulta custa {valor da ficha}.")
+    assert CL.campo_sem_preencher("A consulta custa R$ valor não cadastrado.")
+    assert CL.campo_sem_preencher("A consulta custa o valor que a clínica informar.")
     assert not CL.campo_sem_preencher("A consulta custa R$ 150.")
+
+
+def test_sem_preco_cadastrado_o_assistente_e_avisado(conf):
+    NI.salvar_parte1("TOM")
+    n = NI.obter_nicho("dentistas")
+    n.update(parte3="A consulta custa {valor da ficha}.", parte3_demo="x")
+    NI.salvar_nicho(n)
+    assert "Preço: nenhum cadastrado" in CL.montar_prompt(CLINICA, {**conf, "primeiro_preco": "", "extra": ""})
+    assert "Preço: nenhum cadastrado" not in CL.montar_prompt(CLINICA, {**conf, "primeiro_preco": "Consulta R$ 200"})
 
 
 def test_oferta_pode_perguntar_se_reserva_e_sem_horario_nao(conf):
@@ -211,3 +222,13 @@ def test_cancelamento_feito_e_contado_ao_paciente():
     assert "não diz isso" in CL.cancelou_sem_avisar("Tenho amanhã às 14h. Qual prefere?", ctx)
     assert not CL.cancelou_sem_avisar("Cancelado. Quer outro dia?", ctx)
     assert not CL.cancelou_sem_avisar("Oi!", {})
+
+
+def test_horario_que_nao_veio_da_agenda_e_apontado(conf, monkeypatch):
+    monkeypatch.setattr(CL.AG, "profs_com_agenda", lambda c: [{"id": "x"}])
+    f = lambda txt, agenda=(), msgs=(), marcadas=(): CL.ofereceu_sem_consultar(txt, list(agenda), list(msgs), "Seg a sex 8h às 18h", set(marcadas), conf)
+    assert "sem olhar a agenda" in f("Tenho quinta 26/11 às 16h. Qual prefere?")
+    assert not f("Tenho quinta 26/11 às 16h.", agenda=["ver_horarios_livres({}) -> 16:00"])
+    assert not f("Pronto, às 16h.", msgs=[{"role": "user", "content": "pode ser às 16h"}])
+    assert not f("Sua consulta das 14h foi cancelada.", marcadas=[(14, 0)])
+    assert not f("Atendemos das 8h às 18h.")
