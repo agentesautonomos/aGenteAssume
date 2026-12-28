@@ -90,11 +90,11 @@ def test_prompt_ensina_a_remarcar_e_a_regra_de_antecedencia(conf):
 
 def test_horario_da_consulta_atual_nao_conta_como_oferta(conf):
     marcar(conf)   # quinta 26/11 9h
-    t = "Sua consulta é quinta 26/11 às 9h. Na sexta 27/11 tenho 8h, 10h ou 11h30. Qual prefere?"
+    t = "Sua consulta é quinta 26/11 às 9h. Na sexta 27/11 tenho 8h ou 11h30. Qual prefere?"
     _, p = CL.revisar_resposta(t, ja_marcadas=CL._horas_ja_marcadas(ctx_de(conf), []))
     assert not any("horários" in x for x in p)
     _, p = CL.revisar_resposta(t)
-    assert any("ofereceu 4 horários" in x for x in p)
+    assert any("ofereceu 3 horários" in x for x in p)
 
 
 def test_disse_que_passa_para_a_recepcao_sem_a_linha():
