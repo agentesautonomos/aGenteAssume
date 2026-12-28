@@ -36,7 +36,7 @@ def test_com_dia_e_sem_profissional_oferece_horarios_e_pergunta_qual_prefere(con
 
 def test_ordem_horario_nome_e_marcar_sem_exigir_pagamento(conf):
     b = dict(motivo="limpeza", profissional="Dra. Ana", quando="amanhã")
-    assert "até 3 opções" in CL.proxima_etapa(est(**b), conf)
+    assert "no máximo 2 horários" in CL.proxima_etapa(est(**b), conf)
     b.update(horario="14h", horario_confirmado=True)
     assert "nome" in CL.proxima_etapa(est(**b), conf)
     assert "se ele tiver convênio" in CL.proxima_etapa(est(**b), conf)          # avisa, mas não é condição

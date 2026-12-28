@@ -253,3 +253,37 @@ def test_nao_pergunta_se_e_particular_nem_manda_pedido_sem_nome():
     assert "AGENDAMENTO" not in texto and "falta o nome completo" in problema
     com = {"estado": {"horario": "9h", "nome": "Marcos Lima"}}
     assert CL.pedido_sem_nome("Certo.\n" + linha, com) == ("Certo.\n" + linha, "") == CL.pedido_sem_nome("Certo.\n" + linha, {})
+
+
+def test_no_maximo_dois_horarios():
+    n = lambda txt, **k: [x for x in CL.revisar_resposta(txt, **k)[1] if "horários" in x]
+    assert n("Tenho segunda 28/12 às 8h ou às 17h30, e terça 29/12 às 9h. Qual prefere?")
+    assert n("Tenho terça 24/11 às 14h ou 17h, ou quinta 26/11 às 14h. Qual prefere?")          # 14h em dois dias são duas ofertas
+    assert not n("Tenho quinta 26/11 às 14h ou 17h. Qual prefere?")
+    assert not n("A gente atende das 8h às 18h. Tenho quinta 26/11 às 14h ou 17h. Qual prefere?")
+    assert not n("Às 15h não tenho. Tenho quinta 26/11 às 14h ou 17h. Qual prefere?", ja_marcadas={(15, 0)})
+
+
+def test_profissional_pedido_em_dia_que_nao_atende(conf):
+    msgs = lambda t: [{"role": "user", "content": t}]
+    e = {"profissional": "Dr. Fabio", "quando": "quarta de manhã"}
+    x = CL.dia_sem_atender(e, conf, msgs("Quero marcar com o Dr. Fabio na quarta de manhã"))
+    assert x["nome"] == "Dr. Fabio" and x["dias"] == ["quarta"]
+    assert "não diz que" in CL.nao_disse_que_nao_atende("Tenho quinta 26/11 às 14h. Posso reservar?", {"dia_sem_atender": x})
+    assert not CL.nao_disse_que_nao_atende("O Dr. Fabio não atende na quarta. Tenho quinta 26/11 às 14h.", {"dia_sem_atender": x})
+    assert not CL.dia_sem_atender({**e, "quando": "quinta"}, conf, msgs("quinta com o Dr. Fabio"))
+    assert not CL.dia_sem_atender({**e, "profissional": "Dra. Ana"}, conf, msgs("quarta com a Dra. Ana"))
+    assert not CL.dia_sem_atender(e, conf, msgs("às 14h"))                    # já foi avisado, a conversa seguiu
+    assert not CL.dia_sem_atender({}, conf, [])
+
+
+def test_painel_avisa_o_que_falta_na_ativacao(conf):
+    vazia = {"profissionais": []}
+    assert CL.falta_na_ficha(vazia)[0] == "o preço da consulta" and len(CL.falta_na_ficha(vazia)) == 5
+    cheia = {"primeiro_preco": "R$ 200", "endereco": "Rua A", "funcionamento": "Seg a sex", "condicao": "Não", "pagamento": "Pix"}
+    assert CL.falta_na_ficha(cheia) == []
+    CL.salvar_conf("clinica-faixa", {**CL.obter_conf("clinica-faixa"), **cheia, "primeiro_preco": ""})
+    h = CL.html_faixa_ativacao({"slug": "clinica-faixa"})
+    assert "o preço da consulta" in h and "faixa erro" in h and "/painel/configuracoes" in h
+    CL.salvar_conf("clinica-faixa", {**CL.obter_conf("clinica-faixa"), **cheia})
+    assert CL.html_faixa_ativacao({"slug": "clinica-faixa"}) == ""

@@ -785,6 +785,10 @@ def _tom_antigo(nome_cl: str, nome_ass: str) -> list:
     ]
 
 
+def tem_preco(conf: dict) -> bool:
+    return bool((conf.get("primeiro_preco") or "").strip() or re.search(r"R\$|\breais\b", str(conf), re.I))
+
+
 def _sem_particular(convenios: str) -> str:
     """"Unimed, particular" -> "Unimed. Também atende particular": particular não é convênio e a IA listava como se fosse."""
     novo, n = re.subn(r"\s*(?:,|;|/|\be\b)\s*particular\s*\.?\s*$", "", convenios, flags=re.I)
@@ -802,7 +806,7 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
         elif ch == "funcionamento" and not any(x.get("horarios") or AG.tem_agenda(x) for x in conf.get("profissionais", [])):
             p.append("Funcionamento: não cadastrado. Se perguntarem dia ou horário, não diga que sim nem que não: "
                      "diga que vai confirmar com a equipe e encaminhe.")
-    if tem_parte3 and not conf.get("primeiro_preco") and not re.search(r"R\$|\breais\b", str(conf), re.I):
+    if tem_parte3 and not tem_preco(conf):
         p.append("Preço: nenhum cadastrado. Não fale de valor por conta própria, nem da consulta. Se o paciente perguntar, "
                  "diga que vai confirmar e inclua a linha [ENCAMINHAR: ...].")
     if conf.get("emoji"):
@@ -1464,6 +1468,37 @@ def horario_sem_cadastro(resposta: str, conf: dict, ficha: str = "") -> str:
     return ""
 
 
+def dia_sem_atender(estado: dict, conf: dict, msgs: list) -> dict | None:
+    """O paciente acabou de pedir um profissional num dia da semana em que ele não atende (pela agenda da clínica).
+    {"nome", "dias" (nomes dos dias pedidos), "atende" (a semana dele)} ou None."""
+    ultima = _texto_msg(msgs[-1]) if msgs else ""
+    if not _tem(estado.get("profissional")) or not _tem(estado.get("quando")):
+        return None
+    prof = _prof_citado(str(estado["profissional"]), conf)
+    if not prof or not AG.tem_agenda(prof):
+        return None
+    hoje = agora().date()
+
+    def dias(t: str) -> set:
+        out = _dias_ditos(t)
+        for m in _RE_RELATIVO.finditer(t):
+            n = {"hoje": 0, "amanha": 1, "depois de amanha": 2}[m.group(1).lower().replace("ã", "a")]
+            out.add((hoje + timedelta(days=n)).weekday())
+        return out | {d.weekday() for d in (_data_de(int(a), int(b), hoje) for a, b in _RE_DATA.findall(t)) if d}
+    pedidos = dias(str(estado["quando"]))
+    if not pedidos or not (dias(ultima) or _prof_citado(ultima, conf)) or any(AG.intervalos_do_dia(prof, d) for d in pedidos):
+        return None
+    return {"nome": nome_conversa(prof["nome"]), "dias": [DIAS_FALA[d] for d in sorted(pedidos)], "atende": AG.resumo_semana(prof)}
+
+
+def nao_disse_que_nao_atende(resposta: str, ctx: dict) -> str:
+    x = ctx.get("dia_sem_atender")
+    if not x or RE_ENC.search(resposta) or re.search(r"\bn[ãa]o (?:\w+ )?(?:atende|trabalha|est[áa] na cl[íi]nica)\b", resposta, re.I):
+        return ""
+    return (f"o paciente pediu {x['nome']} em dia de {' ou '.join(x['dias'])} e a mensagem não diz que {x['nome']} não atende nesse dia: "
+            f"diga isso e ofereça o próximo dia de {x['nome']} ({x['atende']})")
+
+
 def cancelou_sem_avisar(resposta: str, ctx: dict) -> str:
     """Cancelou na agenda e a mensagem não conta isso ao paciente."""
     feitas = [m for m in ctx.get("mudancas", []) if m["acao"] == "cancelada"]
@@ -1662,6 +1697,26 @@ def sem_emoji(texto: str) -> str:
     return _RE_EMOJI.sub("", texto)
 
 
+_RE_FAIXA_HORAS = re.compile(r"\b(?:das?|de|entre) (?:as )?\d{1,2}(?:h\d{0,2}|:\d\d)?\s*(?:às|as|a|até|e)(?: as| às)?\s*\d{1,2}(?:h\d{0,2}|:\d\d)", re.I)
+
+
+def _horarios_oferecidos(fala: str, fora=()) -> set:
+    """(dia, hora) que a mensagem oferece. Não conta horário de funcionamento ("das 8h às 18h") nem os de `fora`
+    (a consulta que o paciente já tem, o horário que ele mesmo pediu)."""
+    out, dia = set(), None
+    for linha in _RE_FAIXA_HORAS.sub(" ", fala).split("\n"):
+        for m in re.finditer(f"(?P<d>{_RE_DATA.pattern})|(?P<h>{_RE_HORA.pattern})", linha):
+            if m.group("d"):
+                dia = m.group("d")
+                continue
+            h = _RE_HORA.match(m.group("h")) or _RE_HORA.search(m.group("h"))
+            hora = (int(h.group(1)), int(h.group(2) or h.group(3) or 0))
+            if hora not in set(fora):
+                out.add((dia, hora))
+    com_dia = {h for d, h in out if d}
+    return {(d, h) for d, h in out if d or h not in com_dia}
+
+
 def revisar_resposta(texto: str, hoje=None, conf=None, hora=None, ja_marcadas=()) -> tuple:
     """Confere a resposta antes de mandar ao paciente.
     Corrige sozinho o que da para corrigir com certeza (dia da semana errado ao lado de uma data) e
@@ -1715,9 +1770,9 @@ def revisar_resposta(texto: str, hoje=None, conf=None, hora=None, ja_marcadas=()
                                  f"({ini.strftime('%d/%m')} a {fim.strftime('%d/%m')}); escreva só o dia e a data")
     if conf:
         problemas += _confere_dias_de_atendimento(fala, conf)
-    horas = {(int(a), int(b or c or 0)) for a, b, c in _RE_HORA.findall(fala)} - set(ja_marcadas)
-    if len(horas) > 3:   # o horario da consulta que o paciente ja tem (remarcar) nao conta como oferta
-        problemas.append(f"ofereceu {len(horas)} horários; ofereça no máximo 3 no total")
+    ofertas = _horarios_oferecidos(fala, ja_marcadas)
+    if len(ofertas) > 2:
+        problemas.append(f"ofereceu {len(ofertas)} horários; ofereça no máximo 2 no total")
     if fala.count("?") > 1:
         problemas.append("fez mais de uma pergunta; deixe só uma")
     if "(" in fala or re.search(r"\bsobrenome\b", fala, re.I):
@@ -1763,7 +1818,7 @@ ETAPAS = [
     ("quando", "o dia e o período",
      "pergunte qual dia e período fica melhor para ele"),
     ("horario", "o horário",
-     "consulte a agenda (ver_horarios_livres) e ofereça até 3 opções concretas, com dia, data e hora; pergunte qual prefere"),
+     "consulte a agenda (ver_horarios_livres) e ofereça no máximo 2 horários, com dia, data e hora; pergunte qual prefere"),
     ("nome", "o nome do paciente",
      "peça o nome completo dele"),
 ]
@@ -1916,7 +1971,7 @@ def proxima_etapa(estado: dict, conf: dict) -> str:
             falta = (campo, f"consulte a agenda para o horário que ele pediu ({estado['horario']}): se estiver livre, siga "
                             + ("(e marque direto com marcar_consulta); " if _tem(estado.get("nome"))
                                else "(não marque ainda: peça só o nome completo dele); ") + "se não estiver "
-                            "(ocupado, já passou, dia sem atendimento), diga isso e ofereça até 3 opções concretas, "
+                            "(ocupado, já passou, dia sem atendimento), diga isso e ofereça no máximo 2 horários, "
                             "com dia, data e hora; pergunte qual prefere")
             break
         if not _tem(estado.get(campo)):
@@ -1937,7 +1992,7 @@ def proxima_etapa(estado: dict, conf: dict) -> str:
     else:
         campo, pedir = falta
         if campo == "profissional" and _tem(estado.get("quando")) and com_agenda:
-            pedir = ("consulte a agenda no dia e período que ele pediu e ofereça até 3 horários no total entre os profissionais "
+            pedir = ("consulte a agenda no dia e período que ele pediu e ofereça no máximo 2 horários no total entre os profissionais "
                      "que atendem o caso dele; pergunte só \"Qual prefere?\"")
         linhas.append(f"{n}) Depois, {pedir}. Esta é a única pergunta da mensagem: não peça mais nada.")
     ja = [f"{rot}: {estado[c]}" for c, rot in _JA_INFORMADO if _tem(estado.get(c))]
@@ -1995,6 +2050,10 @@ async def conversar_ia(system: str, msgs: list, ctx: dict, chave_tokens: str) ->
         try:
             ctx["estado"] = nome_completo(await asyncio.to_thread(ler_estado, msgs, ctx["conf"], chave_tokens), msgs)
             etapa = proxima_etapa(ctx["estado"], ctx["conf"])
+            ctx["dia_sem_atender"] = x = dia_sem_atender(ctx["estado"], ctx["conf"], msgs)
+            if x and etapa:
+                etapa += (f"\nATENÇÃO: {x['nome']} não atende em dia de {' ou '.join(x['dias'])}. Comece dizendo isso e ofereça o próximo "
+                          f"dia de {x['nome']} ({x['atende']}), consultando a agenda.")
         except Exception as e:
             print(f"CLINICA {ctx['slug']} etapas erro: {e}")
     ctx["etapa"] = etapa
@@ -2029,7 +2088,8 @@ async def conversar_ia(system: str, msgs: list, ctx: dict, chave_tokens: str) ->
                 return rascunho
             marcadas = _horas_ja_marcadas(ctx, agenda)
             final, sem_nome = pedido_sem_nome(final, ctx)
-            final, problemas = revisar_resposta(final, conf=ctx.get("conf"), ja_marcadas=marcadas)
+            pedidas = {(int(a), int(b or c or 0)) for a, b, c in _RE_HORA.findall(_texto_msg(msgs_orig[-1]))} if msgs_orig else set()
+            final, problemas = revisar_resposta(final, conf=ctx.get("conf"), ja_marcadas=marcadas | pedidas)
             if any(m["acao"] == "cancelada" for m in ctx.get("mudancas", [])):
                 problemas = [x for x in problemas if not x.startswith("pediu licença")]   # já cancelou: perguntar se quer outro dia é oferta
             rascunho = final
@@ -2042,7 +2102,7 @@ async def conversar_ia(system: str, msgs: list, ctx: dict, chave_tokens: str) ->
                 return RESPOSTA_SEGURA
             problemas += graves + [x for x in (negou_sem_consultar(ultima, final, agenda, ctx["conf"]),
                                                preco_sem_resposta(ultima, final), cancelou_sem_avisar(final, ctx),
-                                               perguntou_pagamento(final, msgs_orig), sem_nome,
+                                               perguntou_pagamento(final, msgs_orig), sem_nome, nao_disse_que_nao_atende(final, ctx),
                                                ofereceu_sem_consultar(final, agenda, msgs_orig, ficha, marcadas, ctx["conf"])) if x]
             obrigar = "" if RE_ENC.search(final) else falta_marcar(ctx, agenda)
             if obrigar:
@@ -2736,7 +2796,7 @@ async def painel(request: Request, p: int = 7, msg: str = "", s: dict = Depends(
     periodos = "".join(f'<a href="/painel?p={d}" class="{"ativo" if d == p else ""}">{t}</a>'
                        for d, t in ((1, "Hoje"), (7, "7 dias"), (30, "30 dias")))
     n_fila = R.zcard(K(slug, "fila"))
-    corpo = f"""{aviso}{html_faixa_assinatura(c)}
+    corpo = f"""{aviso}{html_faixa_assinatura(c)}{html_faixa_ativacao(c)}
     <div class="status">
       <div class="card"><h2>WhatsApp da clínica</h2>
         <div class="linha"><span class="ponto {ponto}"></span><b>{titulo_con}</b></div>
@@ -3706,6 +3766,31 @@ async def painel_config_post(request: Request, s: dict = Depends(exigir_login)):
     conf["atualizado_por"] = s["usuario"]["email"]
     salvar_conf(slug, conf)
     return RedirectResponse("/painel/configuracoes?salvo=1", status_code=303)
+
+
+def falta_na_ficha(conf: dict) -> list:
+    """Respostas da ativação que ainda estão em branco. O encaixe fica de fora: em branco quer dizer "não encaixa"."""
+    cheio = lambda *campos: any(str(conf.get(x) or "").strip() for x in campos)
+    horarios = cheio("funcionamento") or any(x.get("horarios") or AG.tem_agenda(x) for x in conf.get("profissionais", []))
+    return [nome for ok, nome in (
+        (tem_preco(conf), "o preço da consulta"),
+        (cheio("endereco"), "o endereço"),
+        (horarios, "os horários de atendimento"),
+        (cheio("condicao", "convenios"), "os convênios (ou que não atende)"),
+        (cheio("pagamento"), "as formas de pagamento")) if not ok]
+
+
+def html_faixa_ativacao(c: dict) -> str:
+    conf = obter_conf(c["slug"])
+    falta = falta_na_ficha(conf)
+    if not falta:
+        return ""
+    lista = ", ".join(falta[:-1]) + " e " + falta[-1] if len(falta) > 1 else falta[0]
+    sem_preco = not tem_preco(conf)
+    efeito = (" Sem o preço, quem pergunta quanto custa a consulta fica esperando a resposta da sua equipe." if sem_preco
+              else " O que falta, o assistente passa para a sua equipe responder.")
+    return faixa(f"ativacao-{len(falta)}-{int(sem_preco)}", f"Falta contar para a gente: {lista}.{efeito} "
+                 '<a href="/painel/configuracoes">Completar agora</a>', erro=sem_preco)
 
 
 def html_card_ativacao(c: dict) -> str:
@@ -5896,6 +5981,8 @@ def painel_experimentar(msg: str = "", s: dict = Depends(exigir_login)):
     if not (conf.get("funcionamento") or profs):
         faixas += faixa("exp-sabe-pouco", 'Ele ainda sabe pouco da sua clínica. '
                         '<a href="/painel/configuracoes">Contar sobre a clínica</a>', erro=True)
+    else:
+        faixas += html_faixa_ativacao(c)
     faixas += html_faixa_assinatura(c, False)
     if usado >= limite:
         if info.get("pedido_cota_em"):
