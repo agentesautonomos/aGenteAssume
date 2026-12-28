@@ -158,3 +158,17 @@ def test_preco_que_nao_esta_na_ficha_e_barrado():
     assert not CL.preco_sem_origem("A avaliação custa R$ 150,00.", ficha, [])
     assert "R$ 900" in CL.preco_sem_origem("Clareamento a partir de R$ 900.", ficha, [])
     assert not CL.preco_sem_origem("R$ 300? Vou confirmar.", ficha, [{"role": "user", "content": "é R$ 300 mesmo?"}])
+
+
+def test_clinica_sem_horario_cadastrado_nao_inventa_dia():
+    vazia = {"profissionais": []}
+    for fala in ("Sim, a gente atende no sábado.", "Não abrimos no domingo.", "A clínica funciona das 8h às 18h."):
+        assert CL.horario_sem_cadastro(fala, vazia), fala
+    for fala in ("Vou confirmar com a equipe se a gente atende no sábado.", "Qual dia fica melhor, sexta ou sábado?",
+                 "Oi! Como posso ajudar?"):
+        assert not CL.horario_sem_cadastro(fala, vazia), fala
+    assert not CL.horario_sem_cadastro("Sim, a gente atende no sábado.", {**vazia, "funcionamento": "Sáb 8h às 12h"})
+    assert not CL.horario_sem_cadastro("Sim, a gente atende no sábado.", {**vazia, "extra": "Sábado só com hora marcada"})
+    p = []
+    CL._ficha_e_regras(p, {"slug": "x"}, vazia, "X", False)
+    assert any("Funcionamento: não cadastrado" in linha for linha in p)

@@ -792,6 +792,9 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
                     ("Como o próximo passo acontece", "proximo_passo")):
         if conf.get(ch):
             p.append(f"{rot}: {conf[ch]}")
+        elif ch == "funcionamento" and not any(x.get("horarios") or AG.tem_agenda(x) for x in conf.get("profissionais", [])):
+            p.append("Funcionamento: não cadastrado. Se perguntarem dia ou horário, não diga que sim nem que não: "
+                     "diga que vai confirmar com a equipe e encaminhe.")
     if conf.get("emoji"):
         p.append("Emoji: o dono permite usar emoji, com moderação (no máximo um por mensagem).")
     elif NI.obter_parte1().strip():
@@ -1422,6 +1425,27 @@ def preco_sem_origem(resposta: str, ficha: str, msgs: list) -> str:
             "diga que vai confirmar com a equipe e inclua a linha [ENCAMINHAR: ...]")
 
 
+_RE_DIZ_HORARIO = re.compile(
+    r"\b(?:atende\w*|abr(?:e|em|imos)|funciona\w*|fecha\w*|abert[ao]s?|fechad[ao]s?)\b.{0,60}?"
+    r"(?:\b(?:segunda|ter[çc]a|quarta|quinta|sexta|s[áa]bado|domingo|feriado|todos os dias)|\b\d{1,2}\s?(?:h|:\d{2}))", re.I)
+_RE_VAI_CONFIRMAR = re.compile(r"\b(?:confirm|verific|checar|n[ãa]o (?:sei|tenho))", re.I)
+
+
+def horario_sem_cadastro(resposta: str, conf: dict, ficha: str = "") -> str:
+    """'Sim, a gente atende no sábado' quando a clínica ainda não cadastrou nenhum horário."""
+    profs = conf.get("profissionais", [])
+    if conf.get("funcionamento") or any(x.get("horarios") or AG.tem_agenda(x) for x in profs):
+        return ""
+    if any(_dias_ditos(str(conf.get(ch) or "")) for ch in ("extra", "condicao", "proximo_passo")):
+        return ""
+    for frase in re.split(r"(?<=[.!?])\s+|\n", resposta):
+        m = _RE_DIZ_HORARIO.search(frase)
+        if m and not frase.rstrip().endswith("?") and not _RE_VAI_CONFIRMAR.search(frase) and m.group(0) not in ficha:
+            return ("disse em que dia ou hora a clínica atende, mas a clínica não cadastrou os horários; não diga que sim nem que não: "
+                    "diga que vai confirmar com a equipe e inclua a linha [ENCAMINHAR: ...]")
+    return ""
+
+
 def confirmou_sem_fazer(resposta: str, ctx: dict, msgs: list) -> str:
     """A resposta diz que marcou, remarcou ou cancelou, mas nada mudou na agenda nesta resposta."""
     if not AG.profs_com_agenda(ctx["conf"]) or RE_ENC.search(resposta) or RE_AG.search(resposta):
@@ -1923,7 +1947,8 @@ async def conversar_ia(system: str, msgs: list, ctx: dict, chave_tokens: str) ->
             final, problemas = revisar_resposta(final, conf=ctx.get("conf"), ja_marcadas=marcadas)
             rascunho = final
             ultima = _texto_msg(msgs_orig[-1]) if msgs_orig else ""
-            graves = [x for x in (confirmou_sem_fazer(final, ctx, msgs_orig), preco_sem_origem(final, ficha, msgs_orig)) if x]
+            graves = [x for x in (confirmou_sem_fazer(final, ctx, msgs_orig), preco_sem_origem(final, ficha, msgs_orig),
+                                horario_sem_cadastro(final, ctx.get("conf") or {}, ficha)) if x]
             if graves and revisoes >= 2:      # insistiu: melhor a equipe responder do que o paciente receber algo falso
                 print(f"CLINICA {ctx['slug']} resposta trocada por encaminhamento: {graves}")
                 ctx.setdefault("revisoes", []).append(graves)
