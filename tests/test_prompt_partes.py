@@ -245,7 +245,11 @@ def test_nao_pergunta_se_e_particular_nem_manda_pedido_sem_nome():
     assert "não é condição" in CL.perguntou_pagamento(f, [{"role": "user", "content": "quinta às 9h"}])
     assert not CL.perguntou_pagamento(f, [{"role": "user", "content": "atende convênio?"}])
     assert not CL.perguntou_pagamento("O Dr. Fabio atende só particular. Qual prefere?", [])
-    ag = "Perfeito! [AGENDAMENTO: a informar | limpeza | quinta 9h | - | -]"
-    assert "sem ter o nome" in CL.pedido_sem_nome(ag, {"estado": {"horario": "9h", "nome": None}})
-    assert not CL.pedido_sem_nome(ag, {"estado": {"horario": "9h", "nome": "Marcos Lima"}})
-    assert not CL.pedido_sem_nome(ag, {})
+    assert CL.perguntou_pagamento("Qual é o seu nome completo? Se for particular, é só me dizer.", [])
+    linha = "[AGENDAMENTO: a informar | limpeza | quinta 9h | - | -]"
+    sem = {"estado": {"horario": "9h", "nome": None}}
+    assert CL.pedido_sem_nome("Me passa seu nome completo?\n" + linha, sem) == ("Me passa seu nome completo?", "")
+    texto, problema = CL.pedido_sem_nome("Perfeito, vou passar o pedido.\n" + linha, sem)
+    assert "AGENDAMENTO" not in texto and "falta o nome completo" in problema
+    com = {"estado": {"horario": "9h", "nome": "Marcos Lima"}}
+    assert CL.pedido_sem_nome("Certo.\n" + linha, com) == ("Certo.\n" + linha, "") == CL.pedido_sem_nome("Certo.\n" + linha, {})
