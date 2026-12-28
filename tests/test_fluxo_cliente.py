@@ -41,7 +41,8 @@ def fora(monkeypatch):
     async def aviso(texto, assunto=""):
         f.avisos.append(texto)
 
-    async def mp(metodo, caminho, corpo=None):
+    async def mp(metodo, caminho, corpo=None, aparelho=""):
+        f.aparelho = aparelho
         f.mp.append((metodo, caminho, corpo))
         if caminho == "/checkout/preferences":
             return 201, {"id": "pref1", "init_point": "https://mp.exemplo/pagar"}
@@ -59,7 +60,8 @@ def fora(monkeypatch):
         if caminho == "/v1/payments":
             ok = corpo["token"] == "tok-bom"
             d = {"id": "card1", "status": "approved" if ok else "rejected",
-                 "status_detail": "" if ok else "cc_rejected_insufficient_amount",
+                 "status_detail": {"tok-bom": "", "tok-risco": "cc_rejected_high_risk"}.get(
+                     corpo["token"], "cc_rejected_insufficient_amount"),
                  "external_reference": corpo["external_reference"], "transaction_amount": corpo["transaction_amount"]}
             return 201, d
         return 404, {}
@@ -397,6 +399,27 @@ def test_cartao_transparente(cliente, fora, ambiente, monkeypatch):
     assert corpo["transaction_amount"] == 797.0                       # o valor vem do servidor, nao do navegador
     assert corpo["payer"]["identification"]["number"] == "12345678909"
     assert CL.situacao(CL.obter_clinica(slug)) == "ativa"
+
+
+def test_cartao_manda_dados_ao_antifraude_e_explica_recusa(cliente, fora, ambiente, monkeypatch, capsys):
+    monkeypatch.setattr(CL, "MP_PUBLIC_KEY", "APP_USR-publica")
+    lead_que_conversou(ambiente)
+    entrar(cliente, fora)
+    tela = cliente.get("/assinar").text
+    assert "MP_DEVICE_SESSION_ID" in tela and "cardholderName" in tela
+    pedido = {"token": "tok-risco", "payment_method_id": "master", "installments": 1, "payer": {"email": "bia@x.com"},
+              "aparelho": "armor.abc-123", "titular": "BIA  SOUZA LIMA"}
+    r = cliente.post("/pagar/cartao", json=pedido).json()
+    assert r["ok"] is False and "Pague com Pix" in r["erro"]
+    corpo = fora.mp[-1][2]
+    info = corpo["additional_info"]
+    assert fora.aparelho == "armor.abc-123"
+    assert info["payer"]["first_name"] == "BIA" and corpo["payer"]["last_name"] == "SOUZA LIMA"
+    assert info["payer"]["phone"] == {"area_code": TEL[2:4], "number": TEL[4:]}
+    assert info["items"][0]["unit_price"] == corpo["transaction_amount"]
+    assert "cc_rejected_high_risk" in capsys.readouterr().out         # o motivo fica no log
+    cliente.post("/pagar/cartao", json={**pedido, "aparelho": "x\r\nAuthorization: y", "titular": ""})
+    assert fora.aparelho == "" and "first_name" not in fora.mp[-1][2]["payer"]
 
 
 # ---------- assinatura pelo admin: dias gratis, retirar e devolver ----------

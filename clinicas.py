@@ -4230,8 +4230,11 @@ def redefinir_post(t: str = Form(""), senha: str = Form("")):
 
 
 # ---------- assinatura no Mercado Pago (preapproval sem plano) ----------
-async def mp(metodo: str, caminho: str, corpo: dict | None = None) -> tuple[int, dict]:
+async def mp(metodo: str, caminho: str, corpo: dict | None = None, aparelho: str = "") -> tuple[int, dict]:
+    """aparelho: Device ID que o SDK do MP cria no navegador de quem paga; ajuda o antifraude a aprovar."""
     hd = {"Authorization": f"Bearer {MP_TOKEN}"}
+    if aparelho:
+        hd["X-meli-session-id"] = aparelho
     if metodo == "POST":
         hd["X-Idempotency-Key"] = secrets.token_hex(16)     # o /v1/payments exige
     async with httpx.AsyncClient(timeout=20) as http:
@@ -5108,6 +5111,27 @@ async def pagar_estado(s: dict = Depends(exigir_login)):
     return {"ativa": situacao(c) == "ativa" and bool(c.get("pago_ate") or c.get("assinatura"))}
 
 
+RE_APARELHO = re.compile(r"[\w.:\-]{1,200}", re.ASCII)
+
+
+def _dados_antifraude(s: dict, corpo: dict, titular: str) -> dict:
+    """Quem paga e o que compra. Sem isso o Mercado Pago recusa mais cartao bom (cc_rejected_high_risk)."""
+    pagador = {}
+    partes = " ".join(titular.split())[:120].split(" ", 1)
+    if partes[0]:
+        pagador["first_name"] = partes[0]
+        if len(partes) > 1:
+            pagador["last_name"] = partes[1]
+    tel = so_digitos(s["usuario"].get("tel") or "")
+    if tel.startswith("55") and len(tel) in (12, 13):
+        pagador["phone"] = {"area_code": tel[2:4], "number": tel[4:]}
+    info = {"items": [{"id": "aga-periodo", "title": corpo["description"], "description": corpo["description"],
+                       "category_id": "services", "quantity": 1, "unit_price": corpo["transaction_amount"]}]}
+    if pagador:
+        info["payer"] = pagador
+    return info
+
+
 @router.post("/pagar/cartao")
 async def pagar_cartao(request: Request, s: dict = Depends(exigir_login)):
     c = obter_clinica(s["clinica"]["slug"])
@@ -5127,7 +5151,13 @@ async def pagar_cartao(request: Request, s: dict = Depends(exigir_login)):
     ident = payer.get("identification") or {}
     if ident.get("number"):
         corpo["payer"]["identification"] = {"type": ident.get("type") or "CPF", "number": so_digitos(ident["number"])}
-    code, d = await mp("POST", "/v1/payments", corpo)
+    titular = str(f.get("titular") or "")
+    corpo["additional_info"] = _dados_antifraude(s, corpo, titular)
+    for k in ("first_name", "last_name"):
+        if corpo["additional_info"].get("payer", {}).get(k):
+            corpo["payer"][k] = corpo["additional_info"]["payer"][k]
+    aparelho = str(f.get("aparelho") or "")
+    code, d = await mp("POST", "/v1/payments", corpo, aparelho if RE_APARELHO.fullmatch(aparelho) else "")
     if code >= 300:
         print(f"MP cartao {c['slug']}: {code} {str(d)[:400]}")
         return {"ok": False, "erro": "O Mercado Pago não aceitou o pagamento. Confira os dados e tente de novo."}
@@ -5137,7 +5167,10 @@ async def pagar_cartao(request: Request, s: dict = Depends(exigir_login)):
         return {"ok": True, "ir": "/painel/whatsapp?pago=1"}
     if st in ("in_process", "pending"):
         return {"ok": True, "ir": "/painel?msg=" + quote("O cartão está em análise. Assim que aprovar, a gente libera sozinho.")}
-    motivos = {"cc_rejected_insufficient_amount": "Saldo ou limite insuficiente.",
+    print(f"MP cartao {c['slug']}: pagamento {d.get('id')} {st} {d.get('status_detail')}")
+    motivos = {"cc_rejected_high_risk": "A segurança do Mercado Pago não aprovou esta compra. Pague com Pix, que libera na hora, "
+                                        "ou use outro cartão.",
+               "cc_rejected_insufficient_amount": "Saldo ou limite insuficiente.",
                "cc_rejected_bad_filled_security_code": "Código de segurança errado.",
                "cc_rejected_bad_filled_date": "Data de validade errada.",
                "cc_rejected_bad_filled_card_number": "Número do cartão errado.",
@@ -5157,7 +5190,9 @@ mp.bricks().create('cardPayment','cartao-box',{{
   initialization:{{amount:{valor:.2f},payer:{{email:{json.dumps(email)}}}}},
   customization:{{paymentMethods:{{maxInstallments:1}},visual:{{style:{{theme:'default',customVariables:{{baseColor:'#10203A'}}}}}}}},
   callbacks:{{onReady:function(){{}},onError:function(e){{console.log(e)}},
-    onSubmit:function(dados){{return fetch('/pagar/cartao',{{method:'POST',credentials:'same-origin',
+    onSubmit:function(dados,extra){{
+      dados.aparelho=window.MP_DEVICE_SESSION_ID||'';dados.titular=(extra&&extra.cardholderName)||'';
+      return fetch('/pagar/cartao',{{method:'POST',credentials:'same-origin',
       headers:{{'Content-Type':'application/json'}},body:JSON.stringify(dados)}}).then(function(r){{return r.json()}})
       .then(function(d){{if(d.ok){{location.href=d.ir;return}}var e=document.getElementById('cartao-erro');
         e.textContent=d.erro;e.style.display='block';throw new Error(d.erro)}})}}}}}});
