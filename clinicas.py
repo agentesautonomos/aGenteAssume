@@ -1484,6 +1484,25 @@ def ofereceu_sem_consultar(resposta: str, agenda: list, msgs: list, ficha: str, 
     return "ofereceu horário sem olhar a agenda: chame ver_horarios_livres antes ou, se o paciente não pediu horário, não ofereça nenhum"
 
 
+def perguntou_pagamento(resposta: str, msgs: list) -> str:
+    """"Você tem convênio ou é particular?": a forma de pagamento não é condição para marcar (Parte 3)."""
+    if any(m["role"] == "user" and re.search(r"particular|conv[êe]nio|plano", _texto_msg(m), re.I) for m in msgs):
+        return ""         # ele trouxe o assunto: oferecer "como particular" é resposta
+    for frase in re.split(r"(?<!Dr\.)(?<!Dra\.)(?<=[.!?])\s+|\n", resposta):
+        if "?" in frase and re.search(r"\bparticular\b", frase, re.I):
+            return ("perguntou se é particular: a forma de pagamento não é condição para marcar. Tire essa pergunta; se for pedir o nome "
+                    "completo, pode dizer que, se tiver convênio, é só avisar qual")
+    return ""
+
+
+def pedido_sem_nome(resposta: str, ctx: dict) -> str:
+    """Pedido para a recepção antes de saber quem é o paciente."""
+    e = ctx.get("estado") or {}
+    if not e or not RE_AG.search(resposta) or _tem(e.get("nome")):
+        return ""
+    return "incluiu a linha [AGENDAMENTO: ...] sem ter o nome completo: tire essa linha agora e peça só o nome completo do paciente"
+
+
 def nome_completo(estado: dict, msgs: list) -> dict:
     """Para marcar é preciso o nome completo (Parte 3). Só o primeiro nome conta como nome depois que ele já foi pedido."""
     if not _tem(estado.get("nome")) or len(str(estado["nome"]).split()) > 1:
@@ -2018,6 +2037,7 @@ async def conversar_ia(system: str, msgs: list, ctx: dict, chave_tokens: str) ->
                 return RESPOSTA_SEGURA
             problemas += graves + [x for x in (negou_sem_consultar(ultima, final, agenda, ctx["conf"]),
                                                preco_sem_resposta(ultima, final), cancelou_sem_avisar(final, ctx),
+                                               perguntou_pagamento(final, msgs_orig), pedido_sem_nome(final, ctx),
                                                ofereceu_sem_consultar(final, agenda, msgs_orig, ficha, marcadas, ctx["conf"])) if x]
             obrigar = "" if RE_ENC.search(final) else falta_marcar(ctx, agenda)
             if obrigar:
