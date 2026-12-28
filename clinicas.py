@@ -792,9 +792,10 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
                     ("Condição que o paciente precisa saber antes de marcar", "condicao"),
                     ("Como o próximo passo acontece", "proximo_passo")):
         if conf.get(ch):
-            p.append(f"{rot}: {conf[ch]}")
-            if ch == "convenios" and re.search("particular", conf[ch], re.I):
-                p.append("(Particular não é convênio: ao dizer os convênios, não cite.)")
+            valor = conf[ch]
+            if ch == "convenios" and re.search(r"(?:,|;|/|\be\b)\s*particular\s*\.?$", valor, re.I):   # particular não é convênio
+                valor = re.sub(r"\s*(?:,|;|/|\be\b)\s*particular\s*\.?$", "", valor, flags=re.I) + ". Também atende particular"
+            p.append(f"{rot}: {valor}")
         elif ch == "funcionamento" and not any(x.get("horarios") or AG.tem_agenda(x) for x in conf.get("profissionais", [])):
             p.append("Funcionamento: não cadastrado. Se perguntarem dia ou horário, não diga que sim nem que não: "
                      "diga que vai confirmar com a equipe e encaminhe.")

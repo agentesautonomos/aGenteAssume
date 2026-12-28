@@ -232,3 +232,9 @@ def test_horario_que_nao_veio_da_agenda_e_apontado(conf, monkeypatch):
     assert not f("Pronto, às 16h.", msgs=[{"role": "user", "content": "pode ser às 16h"}])
     assert not f("Sua consulta das 14h foi cancelada.", marcadas=[(14, 0)])
     assert not f("Atendemos das 8h às 18h.")
+
+
+def test_particular_nao_entra_na_lista_de_convenios(conf):
+    p = CL.montar_prompt(CLINICA, {**conf, "convenios": "Unimed Odonto e particular"})
+    assert "Convênios aceitos pela clínica: Unimed Odonto. Também atende particular" in p
+    assert "Convênios aceitos pela clínica: Amil, Unimed\n" in CL.montar_prompt(CLINICA, {**conf, "convenios": "Amil, Unimed"})
