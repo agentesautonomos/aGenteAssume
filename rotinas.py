@@ -283,6 +283,8 @@ async def quedas_de_whatsapp(agora: datetime):
 
 async def rodada():
     agora = CL.agora()
+    import dono as DONO
+    await DONO.cobrar_opcional(agora)
     await resumos(agora)
     await retomadas(agora)
     await alertas_de_limite(agora)

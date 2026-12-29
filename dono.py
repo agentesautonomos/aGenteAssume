@@ -13,8 +13,10 @@ número da clínica, a mensagem também vem para cá, em vez de ser tratada como
 
 - Depois da 7ª resposta o assistente liga sozinho, se o WhatsApp está conectado (_ligar_assistente). A pergunta
   opcional dos números que ele nunca atende (etapa 8) não segura nada: a resposta vale quando chegar.
+- Sem resposta para a opcional: um lembrete depois de 30 min e, 30 min depois dele, o aviso de que a gente já assume
+  (cobrar_opcional, chamada pelas rotinas). Depois disso, os números que o dono mandar continuam entrando na lista.
 
-Estado: cl:{slug}:ativacao (hash: etapa 1..8, inicio, fim, sugestao).
+Estado: cl:{slug}:ativacao (hash: etapa 1..8, inicio, fim, sugestao, opcional_em, lembrete_em, sem_resposta).
 """
 import re
 import unicodedata
@@ -49,6 +51,12 @@ PERGUNTA_NUNCA = ("Última, e é opcional: tem algum número que eu nunca devo a
                   "Me manda a lista, um por linha. Se não tiver, responde NÃO.")
 FIM_ATIVACAO = ("Pronto, anotei tudo. A partir de agora a gente assume o WhatsApp da clínica. "
                 "Se algo mudar, é só me mandar aqui, por exemplo: \"a consulta agora é R$ 180\".")
+# do Francisco (29/12), para quem não responde à pergunta opcional
+LEMBRETE_NUNCA = ("Só falta uma coisa: tem algum número que eu nunca devo atender, como família? "
+                  "Se não tiver, é só responder 'não'.")
+FIM_SEM_RESPOSTA = ("Pronto, a partir de agora a gente assume. Se lembrar de algum número que eu nunca devo atender, "
+                    "é só me mandar aqui.")
+ESPERA_OPCIONAL_MIN = 30
 
 
 def _norm(t: str) -> str:
@@ -96,11 +104,73 @@ def _falta_a_opcional(slug: str) -> bool:
     return int(e.get("etapa") or 0) == len(TEMAS) + 1 and not e.get("fim")
 
 
+def _por_linha(texto: str) -> str:
+    """"mãe 51 98888-7777, pai 51 97777-6666" -> um número por linha."""
+    return re.sub(r"\s*[,;]\s*", "\n", texto or "")
+
+
+def _so_numeros(texto: str) -> bool:
+    """Lista de números, com no máximo um nome curto em cada linha ("Mãe 51 98888-7777")."""
+    linhas = [x for x in _por_linha(texto).splitlines() if x.strip()]
+    return bool(linhas) and all(CL.tel_br(x) and len(re.findall(r"[a-z]+", _norm(x))) <= 3 for x in linhas)
+
+
 def _responde_a_opcional(slug: str, texto: str) -> bool:
     """O assistente já está atendendo: esta mensagem é a lista de números ou a resposta de outra pergunta?"""
-    if any(CL.tel_br(linha) for linha in texto.splitlines()):
+    if any(CL.tel_br(linha) for linha in _por_linha(texto).splitlines()):
         return True
-    return not _espera_resposta(slug) and bool(re.match(r"^(nao|n|nenhum|nenhuma|ninguem)\b", _norm(texto)))
+    return not _espera_resposta(slug) and _disse_nao(texto)
+
+
+def _disse_nao(texto: str) -> bool:
+    return bool(re.match(r"^(nao|n|nenhum|nenhuma|ninguem)\b", _norm(texto)))
+
+
+async def cobrar_opcional(agora):
+    """Pergunta opcional sem resposta: lembra uma vez e, se continuar assim, avisa que a gente já assumiu."""
+    for c in CL.listar_clinicas():
+        slug = c["slug"]
+        e = estado(slug)
+        if not _falta_a_opcional(slug) or not e.get("opcional_em") or c.get("desativada") or CL.situacao(c) != "ativa":
+            continue
+        try:
+            passou = (agora - CL.datetime.fromisoformat(e.get("lembrete_em") or e["opcional_em"])).total_seconds()
+            if passou < ESPERA_OPCIONAL_MIN * 60:
+                continue
+            dono = CL.tel_br(c["recepcao_tel"])
+            if not e.get("lembrete_em"):
+                CL.R.hset(_chave(slug), mapping={"lembrete_em": agora.isoformat(timespec="seconds")})
+                if not await CL.enviar_dono(c, dono, LEMBRETE_NUNCA):
+                    CL.R.hdel(_chave(slug), "lembrete_em")          # tenta na próxima rodada
+                continue
+            # "a partir de agora a gente assume" só sai se for verdade
+            if not c.get("bot_ativo") or (await CL.status_conexao(c))["estado"] != "conectado" or not _falta_a_opcional(slug):
+                continue
+            CL.R.hset(_chave(slug), mapping={"fim": agora.isoformat(timespec="seconds"), "sem_resposta": "1"})
+            if not await CL.enviar_dono(c, dono, FIM_SEM_RESPOSTA):
+                CL.R.hdel(_chave(slug), "fim", "sem_resposta")
+        except Exception as ex:
+            print(f"CLINICA {slug} pergunta opcional: {ex}")
+
+
+async def _depois_do_aviso(c: dict, texto: str) -> bool:
+    """Ativação encerrada: "se lembrar de algum número que eu nunca devo atender, é só me mandar aqui"."""
+    slug = c["slug"]
+    if _so_numeros(texto):
+        import contatos as CT
+        CT.adicionar_nunca(slug, _por_linha(texto))
+        CL.R.hdel(_chave(slug), "sem_resposta")
+        n = sum(1 for x in _por_linha(texto).splitlines() if x.strip())
+        await CL.enviar_dono(c, CL.tel_br(c["recepcao_tel"]), _anotei(n).strip())
+        return True
+    if estado(slug).get("sem_resposta") and not _espera_resposta(slug) and _disse_nao(texto) and len(_norm(texto).split()) <= 3:
+        CL.R.hdel(_chave(slug), "sem_resposta")         # o "não" atrasado da pergunta opcional: nada a fazer
+        return True
+    return False
+
+
+def _anotei(n: int) -> str:
+    return f"Anotei {n} número{'s' if n != 1 else ''}: com eles eu não falo. " if n else ""
 
 
 async def _ligar_assistente(slug: str):
@@ -196,10 +266,9 @@ async def responder_ativacao(c: dict, texto: str):
     dono = CL.tel_br(c["recepcao_tel"])
     if etapa == len(TEMAS) + 1:                       # passo opcional: números que o assistente nunca atende
         import contatos as CT
-        n = 0 if re.match(r"^(nao|não|n|nenhum|nenhuma|ninguem|ninguém)\b", texto.strip().lower()) else CT.adicionar_nunca(slug, texto)
+        n = 0 if re.match(r"^(nao|não|n|nenhum|nenhuma|ninguem|ninguém)\b", texto.strip().lower()) else CT.adicionar_nunca(slug, _por_linha(texto))
         CL.R.hset(_chave(slug), mapping={"fim": CL.agora().isoformat(timespec="seconds")})
-        anotado = f"Anotei {n} número{'s' if n != 1 else ''}: com eles eu não falo. " if n else ""
-        await CL.enviar_dono(c, dono, anotado + FIM_ATIVACAO)
+        await CL.enviar_dono(c, dono, _anotei(n) + FIM_ATIVACAO)
         return
     if not 1 <= etapa <= len(TEMAS):
         return
@@ -207,7 +276,8 @@ async def responder_ativacao(c: dict, texto: str):
     sug = e.get("sugestao") or ""
     _guardar(c, campo, sug if (sug and eh_sim(texto)) else texto)
     if etapa == len(TEMAS):
-        CL.R.hset(_chave(slug), mapping={"etapa": etapa + 1, "sugestao": ""})
+        CL.R.hset(_chave(slug), mapping={"etapa": etapa + 1, "sugestao": "",
+                                                 "opcional_em": CL.agora().isoformat(timespec="seconds")})
         await _ligar_assistente(slug)
         await CL.enviar_dono(c, dono, PERGUNTA_NUNCA)
         return
@@ -255,6 +325,8 @@ async def mensagem_do_dono(c: dict, texto: str) -> bool:
     opcional = _falta_a_opcional(c["slug"])
     if opcional and _responde_a_opcional(c["slug"], texto):
         await responder_ativacao(c, texto)
+        return True
+    if not opcional and await _depois_do_aviso(c, texto):
         return True
     import biblioteca as BIB
     import oportunidades as OP
