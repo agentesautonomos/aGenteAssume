@@ -2714,6 +2714,9 @@ async def _responder_apos_espera(telefone: str, seq: int):
             texto = "\n".join(mensagens)
             if len(mensagens) > 1:
                 print(f"AGRUPADAS {len(mensagens)} mensagens de {telefone}")
+            import dono as DONO       # dono de clinica ativa: resposta das 7 confirmacoes, de duvida ou mudanca de ficha
+            if await DONO.mensagem_no_numero_da_aga(telefone, texto):
+                return
             if em_humano(telefone):
                 # a equipe assumiu: so guarda a mensagem para aparecer no painel
                 print(f"COM A EQUIPE {telefone}: assistente nao responde")

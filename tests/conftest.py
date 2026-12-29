@@ -97,3 +97,16 @@ def ferramenta(conf):
         return CL.executar_ferramenta(nome, ent, ctx)
     chamar.reservas = reservas
     return chamar
+
+
+@pytest.fixture(autouse=True)
+def _sem_envio_de_verdade(request, monkeypatch):
+    """Nenhum teste chama a Z-API nem a Evolution do número de vendas; quem quer ver o envio troca de novo."""
+    if request.module.__name__.endswith("test_whatsapp_provedor"):
+        return                      # testa o próprio envio, com o httpx trocado
+    import whatsapp_provedor as WA
+
+    async def nao_envia(*a, **k):
+        return False
+    monkeypatch.setattr(WA, "_enviar_zapi", nao_envia)
+    monkeypatch.setattr(WA, "_enviar_evolution", nao_envia)
