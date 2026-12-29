@@ -298,3 +298,16 @@ def test_dia_pedido_e_feriado(conf, relogio):
         assert not CL.feriado_sem_avisar(pedido, "Dia 25 é feriado. " + oferta, conf)
         assert not CL.feriado_sem_avisar(pedido, oferta, {**conf, "atende_feriados": "1"})
     assert not CL.feriado_sem_avisar("Tem horário 28/12?", oferta, conf)
+    for pedido in ("Tem horário dia 25?", "Tem sexta de manhã?"):              # 25/12/2026 é sexta
+        assert "feriado" in CL.feriado_sem_avisar(pedido, "Nesse dia a gente não atende. " + oferta, conf)
+    assert not CL.feriado_sem_avisar("Sexta não posso", oferta, conf)
+    assert not CL.feriado_sem_avisar("Tem horário quinta?", oferta, conf)
+    dom = {"id": "x", "nome": "Dra. Ana", "semana": {}}
+    assert "feriado" in CL.AG.motivo_sem_horario("s", conf, dom, dt.date(2026, 12, 25))      # feriado vem antes de "não atende"
+
+
+def test_so_feriado_e_dia_sem_atender_sao_explicados(conf):
+    r = CL.REGRA_DIA_SEM_HORARIO
+    assert "diga só que nesse dia não tem horário" in r and "não pediu" in r
+    p = CL.montar_prompt(CLINICA, conf)
+    assert r in p and "14h ou 15h com a Dra. Ana, ou 16h" not in p

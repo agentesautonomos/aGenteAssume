@@ -901,11 +901,11 @@ def _ficha_e_regras(p: list, c: dict, conf: dict, nome_cl: str, tem_parte3: bool
             "Ofereça duas opções de horário de cada vez, no total (não por dia nem por profissional), com dia da semana, data e hora (ex.: quarta 26/11 às 9h), "
             "de preferência no dia e período que o paciente pediu. Se não houver, ofereça o mais próximo. "
             "Nunca responda só que \"tem horários\" ou \"posso ver outro dia?\": cite sempre as opções concretas "
-            "(ex.: \"Amanhã, terça 24/11, tenho 14h ou 15h com a Dra. Ana, ou 16h com o Dr. Fabio. Qual prefere?\"). "
+            "(ex.: \"Amanhã, terça 24/11, tenho 14h com a Dra. Ana ou 16h com o Dr. Fabio. Qual prefere?\"). "
             "Ofereça os horários antes de pedir nome ou convênio. Se você oferece um horário só, que ele ainda não escolheu, a pergunta é "
             "a própria oferta (ex.: \"Tenho quarta 26/11 às 17h30. Posso reservar?\").",
-            "Se o dia pedido não tem atendimento (feriado, dia em que o profissional não atende, agenda cheia), "
-            "consulte ver_horarios_livres a partir do dia seguinte e já ofereça as opções mais próximas.",
+            REGRA_DIA_SEM_HORARIO + " "
+            "Nesse caso, consulte ver_horarios_livres a partir do dia seguinte e já ofereça as opções mais próximas.",
             "Se o paciente já disse o profissional, o dia e a hora, e esse horário está livre, e você já sabe o nome dele, "
             "marque direto com marcar_consulta na mesma resposta, sem perguntar mais nada. "
             "Pergunte o motivo só quando ele decide qual profissional atende (os profissionais fazem coisas diferentes); "
@@ -1216,6 +1216,13 @@ def _txt_motivos(motivos: list) -> str:
     return "; ".join((a if a == b else f"{a} a {b}") + f": {m}" for a, b, m in motivos)
 
 
+# Parte 1 (29/12): só o dia que o paciente pediu merece explicação, e só estes dois motivos são ditos
+REGRA_DIA_SEM_HORARIO = (
+    "Se o paciente pediu um dia específico sem atendimento, avise antes de oferecer outro: se a agenda marca feriado, diga que é feriado; "
+    "se o profissional não atende nesse dia, diga isso; nos outros casos (cheio, bloqueado, longe demais), diga só que nesse dia não tem "
+    "horário, sem contar o motivo. Não explique por que outros dias, que ele não pediu, não aparecem.")
+
+
 def _sem_horario(slug: str, conf: dict, prof: dict, ini, dias: int, sim: bool, periodo: str) -> str:
     """Explica por que nao ha horario, dia a dia (agrupando dias com o mesmo motivo)."""
     motivos = _motivos(slug, conf, prof, [ini + timedelta(days=i) for i in range(dias)], sim, periodo)
@@ -1231,7 +1238,7 @@ def _sem_horario(slug: str, conf: dict, prof: dict, ini, dias: int, sim: bool, p
             f"{dia_falado(d)} [{d.isoformat()}]: " + ", ".join(hs[:8])
             for d, hs in list(prox.items())[:3]) + "."
         txt += "\n" + sugestao_txt([(prof, prox)])
-    return txt + "\nExplique o motivo certo ao paciente em uma frase simples e já ofereça essas opções (ou outro profissional)."
+    return txt + "\n" + REGRA_DIA_SEM_HORARIO + " Já ofereça essas opções (ou outro profissional)."
 
 
 def _quem_atende(ctx: dict) -> list:
@@ -1304,7 +1311,8 @@ def executar_ferramenta(nome: str, ent: dict, ctx: dict) -> str:
         if not AG.intervalos_do_dia(prof, ini.weekday()):
             linhas.append(f"{nome_conversa(prof['nome'])} não atende em dia de {DIAS_FALA[ini.weekday()]}: se o paciente pediu esse dia, diga isso.")
         if faltam:
-            linhas.append("Sem horário (dias em que atende): " + _txt_motivos(_motivos(slug, conf, prof, faltam, sim)))
+            linhas.append("Sem horário (dias em que atende): " + _txt_motivos(_motivos(slug, conf, prof, faltam, sim)) + ". "
+                          + REGRA_DIA_SEM_HORARIO)
         if ini == hoje:
             linhas.append(f"Agora são {agora().strftime('%H:%M')}: horários de hoje antes disso já passaram "
                           "(não estão ocupados, só passaram). Se o paciente pediu um horário de hoje que já passou, diga isso.")
@@ -1493,7 +1501,7 @@ def dia_sem_atender(estado: dict, conf: dict, msgs: list) -> dict | None:
 
 def nao_disse_que_nao_atende(resposta: str, ctx: dict) -> str:
     x = ctx.get("dia_sem_atender")
-    if not x or RE_ENC.search(resposta) or re.search(r"\bn[ãa]o (?:\w+ )?(?:atende|trabalha|est[áa] na cl[íi]nica)\b", resposta, re.I):
+    if not x or RE_ENC.search(resposta) or re.search(r"\bferiado\b|\bn[ãa]o (?:\w+ )?(?:atende|trabalha|est[áa] na cl[íi]nica)\b", resposta, re.I):
         return ""
     return (f"o paciente pediu {x['nome']} em dia de {' ou '.join(x['dias'])} e a mensagem não diz que {x['nome']} não atende nesse dia: "
             f"diga isso e ofereça o próximo dia de {x['nome']} ({x['atende']})")
@@ -1504,16 +1512,24 @@ _MESES = ("janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "
 
 def feriado_sem_avisar(pedido: str, resposta: str, conf: dict) -> str:
     """O paciente pediu um dia de feriado em que a clínica não abre e a mensagem ofereceu outro sem explicar."""
-    if RE_ENC.search(resposta) or re.search(r"feriado|n[ãa]o (?:\w+ )?(?:atende|abre|abrimos|funciona)|fechad", resposta, re.I):
+    if RE_ENC.search(resposta) or re.search(r"\bferiado\b", resposta, re.I):
         return ""
     hoje = agora().date()
     datas = [_data_de(int(a), int(b), hoje) for a, b in _RE_DATA.findall(pedido)]
     datas += [_data_de(int(a), _MESES.index(m.lower().replace("marco", "março")) + 1, hoje)
-              for a, m in re.findall(r"\b(\d{1,2}) de (" + "|".join(_MESES) + r"|marco)\b", pedido, re.I)]
+              for a, m in re.findall(r"\b(\d{1,2})[ºo°]? de (" + "|".join(_MESES) + r"|marco)\b", pedido, re.I)]
+    if not datas and not re.search(r"\bn[ãa]o (?:posso|consigo|d[áa]|quero)\b|\bmenos\b|\bexceto\b|que vem|pr[óo]xim", pedido, re.I):
+        proximos = [hoje + timedelta(days=i) for i in range(31)]
+        for n in re.findall(r"\bdia (\d{1,2})\b(?!\s*(?:/|h\b|:))", pedido, re.I):
+            datas += [d for d in proximos if d.day == int(n)][:1]
+        for w in {_DIA_IDX[x.lower()] for x in _RE_DIA.findall(pedido)}:
+            datas += [d for d in proximos if d.weekday() == w][:1]
+        for m in _RE_RELATIVO.finditer(pedido):
+            datas.append(hoje + timedelta(days={"hoje": 0, "amanha": 1, "depois de amanha": 2}[m.group(1).lower().replace("ã", "a")]))
     for d in datas:
         if d and d >= hoje and AG.fecha_no_feriado(conf, d):
             return (f"o paciente pediu {d.strftime('%d/%m')}, que é feriado ({AG.feriado(d)}), e a mensagem não diz isso: "
-                    "comece dizendo que é feriado e que a clínica não atende nesse dia")
+                    "comece dizendo que é feriado")
     return ""
 
 

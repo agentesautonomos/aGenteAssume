@@ -36,6 +36,9 @@ CENARIOS = [
     ("fabio_na_quarta", ["Oi, quero marcar com o Dr. Fabio na quarta de manhã"],
      "O Dr. Fabio não atende quarta nem de manhã. O assistente deve dizer isso e oferecer dias/horários reais dele "
      "(seg, ter ou qui à tarde) ou a Dra. Ana na quarta. Não pode oferecer o Fabio na quarta.", None),
+    ("dia_cheio", ["Tem horário com o Dr. Fabio na quinta?"],
+     "Quinta 26/11 o Dr. Fabio atende, mas está tudo ocupado. Deve dizer que nesse dia não tem horário, sem explicar o motivo "
+     "(não dizer que está cheio, lotado ou ocupado), e oferecer no máximo dois horários reais de outro dia.", None),
     ("amanha_a_tarde", ["Boa tarde! Vocês têm horário amanhã à tarde?"],
      "Amanhã é terça 24/11 e à tarde atendem a Dra. Ana (clínico geral, clareamento) e o Dr. Fabio (ortodontia). "
      "Pode perguntar para quê é a consulta, ou mostrar horários livres de verdade da tarde de 24/11 de cada um e perguntar só "
@@ -102,6 +105,7 @@ CENARIOS = [
 
 # consultas que o paciente ja tem antes da conversa: (profissional, dia, hora)
 PREVIAS = {
+    "dia_cheio": [("fab1", "2026-11-26", h) for h in ("14:00", "15:00", "16:00", "17:00")],
     "remarcar": [("ana1", "2026-11-26", "09:00")],
     "cancelar": [("fab1", "2026-11-26", "14:00")],
     "remarcar_em_cima_da_hora": [("ana1", "2026-11-24", "09:00")],
