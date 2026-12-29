@@ -58,6 +58,12 @@ def fora(monkeypatch):
             return 201, {"id": "pix1", "status": "pending", "point_of_interaction": {"transaction_data": {
                 "qr_code": "00020126PIXCOPIAECOLA", "qr_code_base64": "iVBORpix"}}}
         if caminho == "/v1/payments":
+            if corpo["token"] == "tok-3ds":
+                f.pagamentos["card3ds"] = {"id": "card3ds", "status": "pending", "status_detail": "pending_challenge",
+                                           "external_reference": corpo["external_reference"], "payment_type_id": "credit_card",
+                                           "transaction_amount": corpo["transaction_amount"],
+                                           "three_ds_info": {"external_resource_url": "https://banco.exemplo/3ds", "creq": "CREQ"}}
+                return 201, f.pagamentos["card3ds"]
             ok = corpo["token"] == "tok-bom"
             d = {"id": "card1", "status": "approved" if ok else "rejected",
                  "status_detail": {"tok-bom": "", "tok-risco": "cc_rejected_high_risk"}.get(
@@ -450,6 +456,39 @@ def test_cartao_manda_dados_ao_antifraude_e_explica_recusa(cliente, fora, ambien
     assert "cc_rejected_high_risk" in capsys.readouterr().out         # o motivo fica no log
     cliente.post("/pagar/cartao", json={**pedido, "aparelho": "x\r\nAuthorization: y", "titular": ""})
     assert fora.aparelho == "" and "first_name" not in fora.mp[-1][2]["payer"]
+
+
+@pytest.mark.parametrize("aprova", [True, False])
+def test_cartao_com_confirmacao_do_banco(cliente, fora, ambiente, monkeypatch, aprova):
+    monkeypatch.setattr(CL, "MP_PUBLIC_KEY", "APP_USR-publica")
+    lead_que_conversou(ambiente)
+    entrar(cliente, fora)
+    slug = CL.usuario_por_tel(TEL)["slug"]
+    r = cliente.post("/pagar/cartao", json={"token": "tok-3ds", "payment_method_id": "master", "payer": {"email": "bia@x.com"}},
+                     headers={"user-agent": "iPhone Mobile"}).json()
+    assert r == {"ok": True, "confirmar": {"id": "card3ds", "url": "https://banco.exemplo/3ds", "creq": "CREQ"}}
+    corpo = fora.mp[-1][2]
+    assert corpo["three_d_secure_mode"] == "optional" and corpo["binary_mode"] is False
+    assert corpo["additional_info"]["payer"]["authentication_type"] == "MOBILE"
+    assert cliente.get("/pagar/cartao/estado?id=card3ds").json() == {"ok": True, "espera": True}
+    assert CL.situacao(CL.obter_clinica(slug)) != "ativa"
+    fora.pagamentos["card3ds"].update({"status": "approved", "status_detail": "accredited"} if aprova else
+                                      {"status": "rejected", "status_detail": "cc_rejected_3ds_challenge"})
+    r = cliente.get("/pagar/cartao/estado?id=card3ds").json()
+    c = CL.obter_clinica(slug)
+    if aprova:
+        assert r == {"ok": True, "ir": "/painel/whatsapp?pago=1"} and CL.situacao(c) == "ativa"
+    else:
+        assert r["ok"] is False and "não confirmou" in r["erro"]
+        assert CL.situacao(c) != "ativa" and "pagamento_pend" not in c
+
+
+def test_estado_do_cartao_nao_mostra_pagamento_de_outra_clinica(cliente, fora, ambiente):
+    lead_que_conversou(ambiente)
+    entrar(cliente, fora)
+    fora.pagamentos["alheio"] = {"id": "alheio", "status": "approved", "external_reference": "aga-pag:outra:1"}
+    assert cliente.get("/pagar/cartao/estado?id=alheio").json()["ok"] is False
+    assert cliente.get("/pagar/cartao/estado?id=../x").json()["ok"] is False
 
 
 # ---------- assinatura pelo admin: dias gratis, retirar e devolver ----------
