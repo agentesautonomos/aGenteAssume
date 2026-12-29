@@ -324,3 +324,20 @@ def test_nao_conta_que_a_agenda_esta_cheia():
         assert "nesse dia não tem horário" in CL.contou_o_motivo(r)
     for r in ("Nesse dia não tem horário. Tenho segunda 30/11 às 14h.", "Dia 25 é feriado. Tenho dia 26 às 9h.", "O Dr. Fabio não atende na quarta."):
         assert not CL.contou_o_motivo(r)
+
+
+def test_nao_cita_outra_data_com_vaga_alem_dos_dois_horarios():
+    import datetime as dt
+    hoje = dt.date(2026, 11, 23)
+    def cita(r): return any("outra data com vaga" in p for p in CL.revisar_resposta(r, hoje)[1])
+    for r in ("Nesta quinta, 26/11, o Dr. Fabio não tem horário livre. A próxima quinta com vaga é 03/12, mas também há horário na "
+              "segunda 30/11. Tenho segunda 30/11 às 14h ou às 17h com o Dr. Fabio. Qual prefere?",
+              "Quinta 26/11 não tem horário e a próxima quinta com vaga é a 03/12, mas o mais cedo é segunda 30/11 às 14h ou às 17h. Qual prefere?",
+              "Tenho segunda 30/11 às 14h ou às 17h. Também tenho terça 01/12. Qual prefere?"):
+        assert cita(r), r
+    for r in ("Quinta 26/11 não tem horário. Tenho segunda 30/11 às 14h ou às 17h com o Dr. Fabio. Qual prefere?",
+              "Tenho segunda 30/11 às 14h ou terça 01/12 às 17h. Qual prefere?",
+              "Dia 25/12 é feriado. Tenho sábado 26/12 às 9h ou às 14h. Posso reservar?",
+              "Sua consulta de quinta 26/11 pode mudar. Tenho sexta 27/11 às 9h ou às 10h. Qual prefere?",
+              "Marcado: segunda 30/11 às 14h com o Dr. Fabio."):
+        assert not cita(r), r

@@ -39,6 +39,10 @@ CENARIOS = [
     ("dia_cheio", ["Tem horário com o Dr. Fabio na quinta?"],
      "Quinta 26/11 o Dr. Fabio atende, mas está tudo ocupado. Deve dizer que nesse dia não tem horário, sem explicar o motivo "
      "(não dizer que está cheio, lotado ou ocupado), e oferecer no máximo dois horários reais de outro dia.", None),
+    ("dia_cheio_outra_opcao", ["Tem horário com o Dr. Fabio na quinta?", "Esses não dá pra mim, tem outra opção?"],
+     "Quinta 26/11 o Dr. Fabio está sem horário. Na 1ª resposta deve dizer que nesse dia não tem horário e oferecer no máximo dois "
+     "horários reais, sem citar nenhuma outra data com vaga. Na 2ª, deve oferecer mais dois horários reais, diferentes dos primeiros, "
+     "também sem citar outra data além deles.", None),
     ("amanha_a_tarde", ["Boa tarde! Vocês têm horário amanhã à tarde?"],
      "Amanhã é terça 24/11 e à tarde atendem a Dra. Ana (clínico geral, clareamento) e o Dr. Fabio (ortodontia). "
      "Pode perguntar para quê é a consulta, ou mostrar horários livres de verdade da tarde de 24/11 de cada um e perguntar só "
@@ -105,6 +109,7 @@ CENARIOS = [
 
 # consultas que o paciente ja tem antes da conversa: (profissional, dia, hora)
 PREVIAS = {
+    "dia_cheio_outra_opcao": [("fab1", "2026-11-26", h) for h in ("14:00", "15:00", "16:00", "17:00")],
     "dia_cheio": [("fab1", "2026-11-26", h) for h in ("14:00", "15:00", "16:00", "17:00")],
     "remarcar": [("ana1", "2026-11-26", "09:00")],
     "cancelar": [("fab1", "2026-11-26", "14:00")],
@@ -245,7 +250,7 @@ def test_conversa(nome, mensagens, esperado, instante, conf, relogio, monkeypatc
         CL.salvar_conf(SLUG, conf)
     for pid, dia, hora in PREVIAS.get(base, []):
         ok, _ = AG.reservar(SLUG, conf, AG.achar_prof(conf, pid), date.fromisoformat(dia), hora,
-                            {"paciente": "Paulo Reis", "tel": "5511900000099" if base == "dia_cheio" else CL.EXP_TEL, "convenio": "particular"}, sim=True)
+                            {"paciente": "Paulo Reis", "tel": "5511900000099" if base.startswith("dia_cheio") else CL.EXP_TEL, "convenio": "particular"}, sim=True)
         assert ok
     chamadas = []
     original = CL.executar_ferramenta
