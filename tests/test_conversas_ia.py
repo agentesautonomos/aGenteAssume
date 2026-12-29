@@ -245,7 +245,7 @@ def test_conversa(nome, mensagens, esperado, instante, conf, relogio, monkeypatc
         CL.salvar_conf(SLUG, conf)
     for pid, dia, hora in PREVIAS.get(base, []):
         ok, _ = AG.reservar(SLUG, conf, AG.achar_prof(conf, pid), date.fromisoformat(dia), hora,
-                            {"paciente": "Paulo Reis", "tel": CL.EXP_TEL, "convenio": "particular"}, sim=True)
+                            {"paciente": "Paulo Reis", "tel": "5511900000099" if base == "dia_cheio" else CL.EXP_TEL, "convenio": "particular"}, sim=True)
         assert ok
     chamadas = []
     original = CL.executar_ferramenta

@@ -1204,6 +1204,8 @@ def _motivos(slug: str, conf: dict, prof: dict, datas: list, sim: bool, periodo:
             m = "sem horário livre nesse período do dia"
         else:
             m = AG.motivo_sem_horario(slug, conf, prof, d, sim)
+            if not re.search(r"^feriado|não atende (?:às|aos)|já passou", m):
+                m = "sem horário nesse dia"          # cheio, bloqueado, longe demais: o motivo não vai para a IA (Parte 1)
         rot = dia_falado(d)
         if motivos and motivos[-1][2] == m and motivos[-1][3] == d - timedelta(days=1):
             motivos[-1][1], motivos[-1][3] = rot, d
