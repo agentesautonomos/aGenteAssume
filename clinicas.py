@@ -1771,6 +1771,7 @@ def revisar_resposta(texto: str, hoje=None, conf=None, hora=None, ja_marcadas=()
             return m.group(0)
         certo = certo[0].upper() + certo[1:] if escrito[0].isupper() else certo
         return certo + (m.group(2) or "") + m.group(3) + m.group(4) + "/" + m.group(5)
+    texto = re.sub(r"\s*\((\d{1,2}/\d{1,2})\)", r" \1", texto)            # "quinta (26/11)" -> "quinta 26/11"
     texto = _RE_DIA_DATA.sub(corrige_dia, texto)
     texto = re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", r"*\1*", texto)        # negrito do WhatsApp e com um asterisco so
     if conf is not None and not conf.get("emoji"):

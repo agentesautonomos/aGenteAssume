@@ -311,3 +311,9 @@ def test_so_feriado_e_dia_sem_atender_sao_explicados(conf):
     assert "diga só que nesse dia não tem horário" in r and "não pediu" in r
     p = CL.montar_prompt(CLINICA, conf)
     assert r in p and "14h ou 15h com a Dra. Ana, ou 16h" not in p
+
+
+def test_data_entre_parenteses_e_corrigida_sem_reescrever():
+    import datetime as dt
+    txt, probs = CL.revisar_resposta("Não tem horário na quinta (26/11). Na segunda, 30/11, ele tem 14h. Pode ser?", dt.date(2026, 11, 23))
+    assert "quinta 26/11." in txt and not any("parênteses" in x for x in probs)
