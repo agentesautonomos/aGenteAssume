@@ -58,8 +58,10 @@ def test_nutricao_envia_e_nao_repete(m, monkeypatch):
     _isca(m)
     monkeypatch.setattr(m, "horario_comercial", lambda: True)
     _mudar(m, fase="demo", ultima_lead=(datetime.now() - timedelta(days=2)).isoformat(), nutricao=0)
+    m.r.delete(m.EI.VEZ_KEY)                                          # passou o intervalo depois da isca
     antes = len(m.enviados)
     asyncio.run(m._verificar_nutricao())
+    m.r.delete(m.EI.VEZ_KEY)
     asyncio.run(m._verificar_nutricao())
     assert len(m.enviados) == antes + 1 and "Clínica AGA está esperando" in m.enviados[-1][1]
 

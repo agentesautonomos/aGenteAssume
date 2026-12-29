@@ -51,6 +51,10 @@ r = redis.from_url(REDIS_URL, decode_responses=True)
 import whatsapp_provedor as WA
 WA.usar_redis(r)
 
+# Limite por dia, intervalo e fila das iscas (numero de vendas) — ver envio_iscas.py
+import envio_iscas as EI
+EI.usar_redis(r)
+
 
 # ============================================================
 # REGISTROS (logs): sem codigo de entrada nem chave
@@ -551,22 +555,82 @@ ORIGEM_MAPS   = "Google Maps (perfil público da empresa)"
 ORIGEM_MANUAL = "Importação manual no painel"
 MSG_NAO_QUERO = "Tudo certo, a gente não vai mais te mandar mensagem. Obrigado pelo retorno."
 
-# Mensagem inteira (depois de tirar acento e pontuacao) que vale como "nao quero"
-_RE_NAO_QUERO_INTEIRA = re.compile(
-    r"^(pare|parar|para|sair|stop|remover|remova|descadastrar|nao quero|nao tenho interesse|sem interesse)"
-    r"( obrigad[oa]| valeu)?$")
-# Trechos sem ambiguidade em qualquer parte da mensagem
-_RE_NAO_QUERO_TRECHO = re.compile(
-    r"\b(nao tenho interesse|nao temos interesse|nao quero receber|nao me mande|nao mande mais|nao mandem mais"
-    r"|pare de mandar|parem de mandar|pare de me mandar|parem de me mandar|para de mandar|nao me chame mais"
-    r"|tira meu numero|tire meu numero|tirar meu numero|remova meu numero|remover meu numero|apague meu numero"
-    r"|descadastr\w*|nao entre mais em contato|nao entrem mais em contato)\b")
+# Pedido claro de saida, em qualquer momento da conversa. Mensagem inteira, sem acento nem pontuacao...
+_FIM_EDUCADO = r"(?: (?:por favor|pf|pfv|obrigad[oa]|valeu|com isso))*"
+_RE_SAIR_INTEIRA = re.compile(
+    rf"^(?:pare|parar|para|parem|pode parar|podem parar|sair|quero sair|stop|remover|remova|descadastrar){_FIM_EDUCADO}$")
+# ... ou trecho sem ambiguidade em qualquer parte da mensagem
+_RE_SAIR_TRECHO = re.compile(
+    r"\b(nao quero (?:mais )?receber|nao me mandem?|nao mandem? mais"
+    r"|(?:pare|parem|para|parar) de (?:me )?(?:mandar|enviar|chamar)|nao me chamem? mais"
+    r"|(?:tira|tire|tirem|tirar|remova|remove|remover|apague) (?:o )?meu (?:numero|contato|telefone)"
+    r"|(?:me (?:tira|tire|tirem|remova|remove|removam|exclui|exclua)|(?:tira|tire) eu|(?:me )?(?:tirar|remover)|quero sair|sair)"
+    r" (?:da|dessa|desta|de sua|da sua) lista(?! de espera)"
+    r"|descadastr\w*|nao entrem? mais em contato)\b")
+# Recusa: "nao, obrigado", "nao quero", "nao tenho interesse". Quase sempre e saida, mas no meio da
+# demonstracao a pessoa faz papel de paciente e pode estar so recusando um horario (ver pediu_para_sair).
+_RE_NAO_OBRIGADO = re.compile(
+    r"^nao (?:muito )?obrigad[oa](?: (?:pel[oa] \w+|por enquanto|no momento|viu|mesmo|abracos?|ja (?:tenho|temos|uso|usamos)\b.*"
+    r"|nao (?:quero|tenho interesse|temos interesse|preciso|precisamos)\b.*))?$")
+_RE_RECUSA_INTEIRA = re.compile(rf"^(?:nao quero(?: mais)?|sem interesse){_FIM_EDUCADO}$")
+_RE_SEM_INTERESSE = re.compile(
+    r"\b(?:nao (?:tenho|temos) (?:nenhum )?interesse|nao (?:estou|estamos|to) interessad[oa]s?)\b")
+# "nao tenho interesse em clareamento": na demonstracao, e o paciente falando do procedimento
+_RE_SEM_INTERESSE_EM = re.compile(_RE_SEM_INTERESSE.pattern + r" (?:em|nesse|nessa|neste|nesta|na|no(?! momento)) ")
+_RE_CUMPRIMENTO = re.compile(r"^(?:(?:oi|ola|bom dia|boa tarde|boa noite) )+")
+
+
+def _linhas_limpas(texto: str) -> list:
+    """A mensagem inteira e cada linha (mensagens seguidas chegam juntas, uma por linha), sem acento,
+    pontuacao nem cumprimento no comeco."""
+    out = []
+    for parte in [texto or ""] + (texto or "").splitlines():
+        t = " ".join(re.sub(r"[^a-z0-9 ]+", " ", _sem_acento(parte)).split())
+        t = _RE_CUMPRIMENTO.sub("", t)
+        if t and t not in out:
+            out.append(t)
+    return out
+
+
+def _pedido_claro_de_saida(texto: str) -> bool:
+    linhas = _linhas_limpas(texto)
+    return any(_RE_SAIR_TRECHO.search(t) or (_RE_SAIR_INTEIRA.match(t) and (i == 0 or t != "para"))
+               for i, t in enumerate(linhas))      # "para" numa linha solta costuma ser o comeco de outra frase
+
+
+def _nao_obrigado(texto: str) -> bool:
+    return any(_RE_NAO_OBRIGADO.match(t) for t in _linhas_limpas(texto))
 
 
 def eh_nao_quero(texto: str) -> bool:
-    t = re.sub(r"[^a-z0-9 ]+", " ", _sem_acento(texto or "")).split()
-    t = " ".join(t)
-    return bool(t) and bool(_RE_NAO_QUERO_INTEIRA.match(t) or _RE_NAO_QUERO_TRECHO.search(t))
+    """Reconhece as frases de saida e de recusa, sem olhar o momento da conversa."""
+    return (_pedido_claro_de_saida(texto) or _nao_obrigado(texto)
+            or any(_RE_RECUSA_INTEIRA.match(t) or _RE_SEM_INTERESSE.search(t) for t in _linhas_limpas(texto)))
+
+
+def pediu_para_sair(tel: str, texto: str) -> bool:
+    """Se a mensagem deve bloquear o numero para sempre. "Pare", "sair" e "me tira da lista" bloqueiam sempre.
+    "Nao, obrigado", "nao quero" e "nao tenho interesse" tambem, menos:
+    - depois que a demonstracao comecou de fato, em que a pessoa responde como paciente ("Posso reservar?"
+      "Nao, obrigado"; "nao tenho interesse em clareamento, quero limpeza"). "Nao tenho interesse" sozinho bloqueia;
+    - "nao, obrigado" depois da mensagem de conversao (costuma ser "nao tenho mais duvidas");
+    - de quem ja esta testando ou pagou.
+    Nesses casos o assistente responde normalmente e os lembretes automaticos param (ver marcar_lead_falou)."""
+    if not eh_nao_quero(texto):
+        return False
+    if _pedido_claro_de_saida(texto):
+        return True
+    if (obter_funil(tel) or {}).get("status") in ("testando", "pagou"):
+        return False
+    _, fl = obter_flow(tel)
+    fl = fl or {}
+    if fl.get("nutricao"):                         # respondeu a um lembrete nosso, nao a uma pergunta da demonstracao
+        return True
+    if fl.get("fase") == "demo" and fl.get("trocas"):      # trocas: quantas vezes ja respondeu como a clinica
+        linhas = _linhas_limpas(texto)
+        return any(_RE_SEM_INTERESSE.search(t) or t.startswith("sem interesse") for t in linhas) \
+            and not any(_RE_SEM_INTERESSE_EM.search(t) for t in linhas)
+    return not (fl.get("fase") == "fim" and _nao_obrigado(texto))
 
 
 def obter_funil(tel: str) -> dict | None:
@@ -883,8 +947,15 @@ def salvar_flow(chave: str, fl: dict):
 
 
 def horario_comercial() -> bool:
+    from agenda import feriado
     ag = agora_brasilia()
-    return ag.weekday() < 5 and 8 <= ag.hour < 19
+    return ag.weekday() < 5 and 8 <= ag.hour < 19 and not feriado(ag.date())
+
+
+def lead_aberto(tel: str) -> bool:
+    """Horario comercial e, quando o Google Maps informou, dentro do horario de funcionamento do lead."""
+    dados = obter_lead(tel) or obter_lead_info(tel)
+    return horario_comercial() and EI.aberto(dados.get("horario", ""), agora_brasilia())
 
 
 def _hora_curta(dt) -> str:
@@ -2228,16 +2299,23 @@ def painel_leads(admin: str = Depends(verificar_admin), msg: str = ""):
     aviso = f'<div class="success">{esc(msg)}</div>' if msg else ""
     agora = datetime.now()
 
+    na_fila = set(EI.fila())
     rows_pend = ""
     for l in pendentes:
         tel  = esc(l.get("telefone", ""))
         nome = esc(l.get("nome") or "(sem nome)")
+        if l.get("telefone") in na_fila:
+            selo = ' <span class="badge badge-pendente">na fila</span>'
+            botao = f'<form method="post" action="/admin/leads/fila/tirar/{tel}"><button type="submit" class="btn">Tirar da fila</button></form>'
+        else:
+            selo = ""
+            botao = f'<form method="post" action="/admin/leads/oi/{tel}"><button type="submit" class="btn btn-primary">Enviar isca</button></form>'
         rows_pend += f"""
         <div class="aluno-row">
-            <div><strong>{nome}</strong> <span class="badge badge-freemium">{tel}</span>{nicho_lead_badge(l)}{lead_detalhes_html(l)}</div>
+            <div><strong>{nome}</strong> <span class="badge badge-freemium">{tel}</span>{selo}{nicho_lead_badge(l)}{lead_detalhes_html(l)}</div>
             <div style="display:flex;gap:6px">
                 <a href="/admin/leads/editar/{tel}" class="btn">Editar</a>
-                <form method="post" action="/admin/leads/oi/{tel}"><button type="submit" class="btn btn-primary">Enviar isca</button></form>
+                {botao}
                 <form method="post" action="/admin/leads/remover/{tel}" onsubmit="return confirm('Remover este lead?')"><button type="submit" class="btn btn-danger">Remover</button></form>
             </div>
         </div>"""
@@ -2274,6 +2352,8 @@ def painel_leads(admin: str = Depends(verificar_admin), msg: str = ""):
         <div class="stat"><div class="num">{len(pendentes)}</div><div class="label">Pendentes</div></div>
         <div class="stat"><div class="num">{len(enviados)}</div><div class="label">Aguardando resposta</div></div>
     </div>
+
+    {envio_html()}
 
     {funil_html()}
 
@@ -2326,19 +2406,119 @@ async def leads_oi(tel: str, admin: str = Depends(verificar_admin)):
         return _redir_leads("Lead nao encontrado ou a isca ja foi enviada")
     if esta_bloqueado(lead["telefone"]):
         return _redir_leads("Este numero pediu para nao receber mensagens. Nada foi enviado.")
+    tel = lead["telefone"]
+    EI.entrar_na_fila(tel, datetime.now().timestamp())
+    enviado = await _enviar_proxima_isca()
+    nome = lead.get("nome") or tel
+    if enviado == tel:
+        return _redir_leads(f"Isca enviada para {nome}")
+    if tel not in EI.fila():
+        return _redir_leads("Nao consegui enviar. Os envios foram pausados: confira se o WhatsApp esta conectado."
+                            if EI.pausa() else "Este lead nao pode receber a isca agora: ja conversa com a equipe.")
+    return _redir_leads(f"{nome} entrou na fila. {_situacao_envio()}")
+
+
+async def _enviar_proxima_isca() -> str | None:
+    """Manda no maximo uma isca da fila, se a pausa, o limite do dia, o horario do lead e o intervalo deixarem.
+    Devolve o telefone de quem recebeu."""
+    if EI.pausa() or not horario_comercial():
+        return None
+    hoje = agora_brasilia().date()
+    if EI.enviadas_no_dia(hoje) >= EI.config()["limite_dia"]:
+        return None
+    for tel in EI.fila():
+        async with _lock_conversa(tel):
+            lead = obter_lead(tel)             # some quando a pessoa escreve antes da isca
+            if not lead or lead.get("status") == "enviado" or esta_bloqueado(tel) or em_humano(tel):
+                EI.sair_da_fila(tel)
+                continue
+            if not lead_aberto(tel):
+                continue
+            if not EI.pegar_vez():
+                return None
+            if not EI.sair_da_fila(tel):
+                continue
+            EI.contar(hoje)                    # conta antes de enviar: na duvida, manda de menos
+            return tel if await _enviar_isca(lead) else None
+    return None
+
+
+async def _enviar_isca(lead: dict) -> bool:
+    tel = lead["telefone"]
     texto_isca = montar_oi_texto(lead)
-    ok = await enviar_whatsapp(lead["telefone"], texto_isca)
-    if not ok:
-        return _redir_leads("Nao consegui enviar. Confira as variaveis da Z-API no Railway e se o WhatsApp esta conectado.")
+    if not await enviar_whatsapp(tel, texto_isca):
+        EI.pausar(f"a isca para {lead.get('nome') or tel} não saiu")
+        await _avisar_equipe(f"A isca para {lead.get('nome') or tel} não saiu e os envios da prospecção foram pausados. "
+                             "Confira a conexão do WhatsApp e retome em Leads.", "Iscas pausadas")
+        return False
     lead["status"]     = "enviado"
     lead["enviado_em"] = datetime.now().isoformat()
     salvar_lead(lead)
-    mudar_status(lead["telefone"], "enviado")
-    salvar_flow(f"{FLOW_PREFIX}{lead['telefone']}", {
+    mudar_status(tel, "enviado")
+    salvar_flow(f"{FLOW_PREFIX}{tel}", {
         "fase": "isca", "enviado_em": lead["enviado_em"], "enviado_br": agora_brasilia().isoformat(),
         "isca_texto": texto_isca, "tempos": [], "trocas": 0, "nicho": nicho_do_lead(lead)})
-    aviso = "" if horario_comercial() else " (atencao: fora do horario comercial)"
-    return _redir_leads(f"Isca enviada para {lead.get('nome') or lead['telefone']}{aviso}")
+    return True
+
+
+def _situacao_envio() -> str:
+    """Por que a proxima isca ainda nao saiu, em uma frase."""
+    if EI.pausa():
+        return f"Envios pausados: {EI.pausa()}."
+    if EI.enviadas_no_dia(agora_brasilia().date()) >= EI.config()["limite_dia"]:
+        return "O limite de hoje já foi usado: a fila segue no próximo dia útil."
+    if not horario_comercial():
+        return "Fora do horário comercial: a fila segue no próximo dia útil, a partir das 8h."
+    seg = EI.segundos_ate_a_vez()
+    if seg:
+        return f"O próximo envio pode sair em cerca de {seg // 60 + 1} min."
+    if EI.fila():
+        return "Quem está na fila está fechado agora: sai quando abrir."
+    return "Pronto para enviar."
+
+
+def envio_html() -> str:
+    c = EI.config()
+    pausado = EI.pausa()
+    acao, botao, cor = ("retomar", "Retomar envios", "btn-success") if pausado else ("pausar", "Pausar envios", "btn-warning")
+    return f"""
+    <div class="card">
+        <h2>Envio das iscas</h2>
+        <p style="margin-bottom:10px"><strong>Hoje: {EI.enviadas_no_dia(agora_brasilia().date())} de {c['limite_dia']}</strong> · Na fila: {len(EI.fila())} · {esc(_situacao_envio())}</p>
+        <form method="post" action="/admin/leads/envio" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
+            <label>Iscas por dia<input type="number" name="limite_dia" min="0" max="{EI.LIMITE_MAXIMO}" value="{c['limite_dia']}"></label>
+            <label>Intervalo mínimo (min)<input type="number" name="min_minutos" min="2" max="120" value="{c['min_minutos']}"></label>
+            <label>Intervalo máximo (min)<input type="number" name="max_minutos" min="4" max="240" value="{c['max_minutos']}"></label>
+            <button type="submit" class="btn btn-primary">Salvar</button>
+        </form>
+        <form method="post" action="/admin/leads/envio/{acao}" style="margin-top:10px"><button type="submit" class="btn {cor}">{botao}</button></form>
+        <p style="font-size:13px;color:#888;margin-top:10px;">"Enviar isca" põe o lead na fila. Sai uma por vez, com intervalo sorteado, em dia útil das 8h às 19h e dentro do horário do lead. O toque de 24h e os lembretes usam o mesmo intervalo, mas não contam no limite. A pausa para tudo isso; as respostas a quem escreve continuam.</p>
+    </div>"""
+
+
+@app.post("/admin/leads/envio")
+async def leads_envio(limite_dia: int = Form(...), min_minutos: int = Form(...), max_minutos: int = Form(...),
+                      admin: str = Depends(verificar_admin)):
+    c = EI.salvar_config(limite_dia, min_minutos, max_minutos)
+    return _redir_leads(f"Salvo: {c['limite_dia']} iscas por dia, intervalo de {c['min_minutos']} a {c['max_minutos']} min")
+
+
+@app.post("/admin/leads/envio/pausar")
+async def leads_envio_pausar(admin: str = Depends(verificar_admin)):
+    EI.pausar("pausado no painel")
+    return _redir_leads("Envios pausados")
+
+
+@app.post("/admin/leads/envio/retomar")
+async def leads_envio_retomar(admin: str = Depends(verificar_admin)):
+    EI.retomar()
+    return _redir_leads("Envios retomados")
+
+
+@app.post("/admin/leads/fila/tirar/{tel}")
+async def leads_fila_tirar(tel: str, admin: str = Depends(verificar_admin)):
+    EI.sair_da_fila(tel)
+    return _redir_leads("Lead fora da fila")
 
 
 LEADS_API_KEY = os.environ.get("LEADS_API_KEY", "")
@@ -2468,7 +2648,7 @@ async def zerar_banco(admin: str = Depends(verificar_admin)):
     Mantem prompt, arquivos de nicho, textos e configuracoes, agenda e assinaturas."""
     padroes = ["historico:*", "nicho:*", "contato_pendente:*", "demora:*", "lead_info:*", "lead:*",
                "pitch_enviado:*", "tokens:*", "consulta:*", "flow:*", "fila:*", "fila_seq:*", "fila_t:*",
-               "funil:*"]   # nao_contatar:* fica: "nao quero" e permanente
+               "funil:*", EI.FILA_KEY]   # nao_contatar:* fica: "nao quero" e permanente
     total = 0
     for padrao in padroes:
         for chave in r.keys(padrao):
@@ -2658,7 +2838,7 @@ def funil_html() -> str:
     <div class="card">
         <h2>Funil</h2>
         <div class="stats">{stats}</div>
-        <p style="font-size:13px;color:#888;margin:10px 0 8px;">Quem responde "não quero", "pare", "sem interesse" e parecidos é bloqueado na hora e nunca mais recebe mensagem do sistema. "Testando" e "Pagou" são marcados aqui.</p>
+        <p style="font-size:13px;color:#888;margin:10px 0 8px;">Quem responde "não quero", "não, obrigado", "pare", "sair", "me tira da lista" e parecidos é bloqueado na hora e nunca mais recebe mensagem do sistema. No meio da demonstração, "não, obrigado" e "não quero" podem ser fala de paciente: não bloqueiam, só param os lembretes. "Testando" e "Pagou" são marcados aqui.</p>
         {linhas}
     </div>"""
 
@@ -2717,12 +2897,12 @@ async def _responder_apos_espera(telefone: str, seq: int):
             if em_humano(telefone):
                 # a equipe assumiu: so guarda a mensagem para aparecer no painel
                 print(f"COM A EQUIPE {telefone}: assistente nao responde")
-                if eh_nao_quero(texto) and eh_prospect(telefone) and not esta_bloqueado(telefone):
+                if eh_prospect(telefone) and not esta_bloqueado(telefone) and pediu_para_sair(telefone, texto):
                     _virar_usuario(telefone)
                     bloquear_contato(telefone, texto)
                 salvar_mensagem(telefone, "user", texto)
                 return
-            if eh_nao_quero(texto) and eh_prospect(telefone) and not esta_bloqueado(telefone):
+            if eh_prospect(telefone) and not esta_bloqueado(telefone) and pediu_para_sair(telefone, texto):
                 print(f"NAO QUERO de {telefone}: bloqueado")
                 _virar_usuario(telefone)
                 bloquear_contato(telefone, texto)
@@ -2730,7 +2910,7 @@ async def _responder_apos_espera(telefone: str, seq: int):
                 salvar_mensagem(telefone, "assistant", MSG_NAO_QUERO)
                 await enviar_whatsapp(telefone, MSG_NAO_QUERO)
                 return
-            marcar_lead_falou(telefone)
+            marcar_lead_falou(telefone, texto)
             msgs_fluxo = fluxo_resposta(telefone, texto, chegada)
             if msgs_fluxo is not None:
                 resposta = SEP_MSG.join(msgs_fluxo)
@@ -2748,7 +2928,7 @@ async def _responder_apos_espera(telefone: str, seq: int):
 
 
 async def _verificar_toques():
-    if not horario_comercial():
+    if not horario_comercial() or EI.pausa():
         return
     for chave in r.keys(f"{FLOW_PREFIX}*"):
         tel = chave[len(FLOW_PREFIX):]
@@ -2757,12 +2937,14 @@ async def _verificar_toques():
             if fl.get("fase") != "isca":
                 continue
             decorrido = (datetime.now() - datetime.fromisoformat(fl["enviado_em"])).total_seconds()
-            if decorrido < TOQUE_HORAS * 3600:
+            if decorrido < TOQUE_HORAS * 3600 or not lead_aberto(tel):
                 continue
             async with _lock_conversa(tel):
                 fl = json.loads(r.get(chave) or "{}")
                 if fl.get("fase") != "isca" or esta_bloqueado(tel) or em_humano(tel):
                     continue
+                if not EI.pegar_vez():
+                    return                      # intervalo entre envios: o proximo fica para outra rodada
                 fl["fase"] = "toque24"          # marca antes de enviar: nunca duplica
                 salvar_flow(chave, fl)
                 print(f"TOQUE 24h para {tel}")
@@ -2784,12 +2966,13 @@ NUTRICAO_D3 = "A demonstração continua aqui.\n\nQuer mandar uma pergunta de pa
 NUTRICAO_D7_FIM = "Se quiser sair na frente, responde SIM que a gente assume.\n\nPra não receber mais, responde SAIR."
 
 
-def marcar_lead_falou(telefone: str):
+def marcar_lead_falou(telefone: str, texto: str = ""):
     chave, fl = obter_flow(telefone)
     if fl and fl.get("fase") in ("demo", "fim", "extras", "isca", "toque24"):
         fl["ultima_lead"] = datetime.now().isoformat()
         fl["nutricao"] = 0
         fl.pop("nutricao_em", None)
+        fl["sem_lembrete"] = eh_nao_quero(texto)   # recusou no meio da conversa: sem lembrete, ate voltar a falar
         salvar_flow(chave, fl)
 
 
@@ -2829,7 +3012,7 @@ def msg_d7(telefone: str) -> str:
 
 def proxima_nutricao(telefone: str, fl: dict, agora: datetime) -> tuple[int, str] | None:
     """(nova etapa, mensagem) ou None. Etapa 4 = audio do CEO (aviso para a equipe)."""
-    if fl.get("fase") not in ("demo", "fim") or not fl.get("ultima_lead"):
+    if fl.get("fase") not in ("demo", "fim") or not fl.get("ultima_lead") or fl.get("sem_lembrete"):
         return None
     if fl.get("nutricao_em", "")[:10] == agora.date().isoformat():
         return None                                # no maximo uma por dia
@@ -2848,7 +3031,7 @@ def proxima_nutricao(telefone: str, fl: dict, agora: datetime) -> tuple[int, str
 
 
 async def _verificar_nutricao():
-    if not horario_comercial():
+    if not horario_comercial() or EI.pausa():
         return
     agora = datetime.now()
     for chave in r.keys(f"{FLOW_PREFIX}*"):
@@ -2856,7 +3039,7 @@ async def _verificar_nutricao():
         try:
             fl = json.loads(r.get(chave) or "{}")
             prox = proxima_nutricao(tel, fl, agora)
-            if not prox:
+            if not prox or not lead_aberto(tel):
                 continue
             async with _lock_conversa(tel):
                 fl = json.loads(r.get(chave) or "{}")
@@ -2865,6 +3048,8 @@ async def _verificar_nutricao():
                 if not prox or esta_bloqueado(tel) or em_humano(tel) or f.get("status") in ("pagou", "nao_quero"):
                     continue
                 etapa, msg = prox
+                if msg and not EI.pegar_vez():
+                    return                      # intervalo entre envios
                 fl["nutricao"] = etapa
                 fl["nutricao_em"] = agora.isoformat()
                 salvar_flow(chave, fl)          # marca antes de enviar: nunca duplica
@@ -2884,6 +3069,7 @@ async def _loop_toques():
         try:
             await _verificar_toques()
             await _verificar_nutricao()
+            await _enviar_proxima_isca()
         except Exception as e:
             print(f"ERRO loop toques: {e}")
 

@@ -43,6 +43,7 @@ def m(monkeypatch):
 
     monkeypatch.setattr(main, "enviar_whatsapp", enviar_falso)
     monkeypatch.setattr(main, "chamar_claude", claude_proibido)
+    monkeypatch.setattr(main, "horario_comercial", lambda: True)      # os testes rodam a qualquer hora
     return main
 
 
