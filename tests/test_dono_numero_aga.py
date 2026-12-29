@@ -147,3 +147,58 @@ def test_opcional_sem_resposta_nao_engole_a_duvida_de_um_paciente(cena, monkeypa
     CL.R.rpush(CL.K(SLUG, "duvidas_fila"), "d1")
     rodar(DONO.mensagem_no_numero_da_aga(UNICO, "Não, só a partir dos 6 anos"))
     assert vistas == ["Não, só a partir dos 6 anos"] and DONO._falta_a_opcional(SLUG)
+
+
+def _minutos(n):
+    from datetime import timedelta
+    return CL.agora() + timedelta(minutes=n)
+
+
+def test_opcional_sem_resposta_lembra_uma_vez_e_depois_avisa(cena, monkeypatch):
+    c, aga, _ = cena
+    _ativar(c, monkeypatch)
+    n = len(aga)
+    for m, total in [(20, 0), (31, 1), (45, 1), (62, 2), (95, 2), (500, 2)]:
+        rodar(DONO.cobrar_opcional(_minutos(m)))
+        assert len(aga) - n == total, m
+    assert [t for _, t in aga[n:]] == [DONO.LEMBRETE_NUNCA, DONO.FIM_SEM_RESPOSTA]
+    assert rodar(DONO.mensagem_no_numero_da_aga(UNICO, "não")) and len(aga) == n + 2        # "não" atrasado
+    assert rodar(DONO.mensagem_no_numero_da_aga(UNICO, "mãe 51 98888-7777, pai 51 97777-6666"))
+    import contatos as CT
+    assert {"5551988887777", "5551977776666"} <= set(CT.lista_nunca(CL.obter_conf(SLUG)))
+    assert aga[-1][1] == "Anotei 2 números: com eles eu não falo."
+
+
+def test_quem_responde_a_opcional_nao_recebe_lembrete(cena, monkeypatch):
+    c, aga, _ = cena
+    _ativar(c, monkeypatch, respostas=SETE)
+    rodar(DONO.mensagem_no_numero_da_aga(UNICO, "Não"))
+    n = len(aga)
+    rodar(DONO.cobrar_opcional(_minutos(500)))
+    assert len(aga) == n and aga[-1][1] == DONO.FIM_ATIVACAO
+
+
+@pytest.mark.parametrize("ligado,estado", [(False, "conectado"), (True, "desconectado")])
+def test_nao_diz_que_assume_se_nao_esta_atendendo(cena, monkeypatch, ligado, estado):
+    c, aga, _ = cena
+    _ativar(c, monkeypatch, estado)
+    CL.salvar_clinica({**CL.obter_clinica(SLUG), "bot_ativo": ligado})
+    rodar(DONO.cobrar_opcional(_minutos(31)))
+    rodar(DONO.cobrar_opcional(_minutos(62)))
+    assert aga[-1][1] == DONO.LEMBRETE_NUNCA
+
+
+def test_lembrete_que_nao_saiu_tenta_de_novo(cena, monkeypatch):
+    _ativar(cena[0], monkeypatch)
+
+    async def falhou(*a):
+        return False
+    monkeypatch.setattr(CL, "enviar_dono", falhou)
+    rodar(DONO.cobrar_opcional(_minutos(31)))
+    assert not DONO.estado(SLUG).get("lembrete_em")
+
+
+@pytest.mark.parametrize("texto,lista", [("Mãe 51 98888-7777", True), ("51988887777\n51977776666", True),
+                                         ("Pode pedir para ele ligar no 51 98888-7777", False), ("Não", False)])
+def test_reconhece_lista_de_numeros(texto, lista):
+    assert DONO._so_numeros(texto) is lista
