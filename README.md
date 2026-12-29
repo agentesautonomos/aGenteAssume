@@ -270,6 +270,13 @@ O horário de funcionamento vem da agenda dos profissionais (sem agenda: seg a s
 - Nutrição do lead que parou: uma retomada de onde parou (1 dia; 2 dias depois da conversão), D+3, D+7 (com a média de resposta da cidade, se houver 3 ou mais medições) e, no fim, aviso para a equipe mandar o áudio do CEO. Só em horário comercial, uma por dia; quem responde volta para o começo; SAIR, "pagou" e conversa com a equipe param tudo.
 - Se o admin já salvou um texto próprio de isca ou de conversão, ele continua valendo: troque nas telas de leads.
 
+### Envio das iscas: limite, intervalo e fila (envio_iscas.py)
+
+- "Enviar isca" em `/admin/leads` põe o lead na fila. Sai uma por vez: até 10 por dia (padrão), com intervalo sorteado de 5 a 15 min, em dia útil das 8h às 19h (sem feriado nacional) e dentro do horário que o Google Maps informou. Lead sem horário conhecido segue só o horário comercial.
+- Limite e intervalo mudam no card "Envio das iscas", sem publicar de novo. "Pausar envios" para iscas, toque de 24h e nutrição; a pausa liga sozinha, com aviso à equipe, se uma isca não sair.
+- Toque de 24h e nutrição usam o mesmo intervalo e o horário do lead, mas não contam no limite do dia.
+- **Saída da lista:** "pare", "sair", "me tira da lista" e parecidos bloqueiam sempre. "Não, obrigado" e "não quero" bloqueiam na isca, no toque, no começo da demonstração e depois de um lembrete; quando a pessoa já está respondendo como paciente, não bloqueiam: só param os lembretes automáticos.
+
 ### Limite de mensagens do plano
 
 Cada mensagem do assistente conta em `cl:{slug}:msgs:{AAAA-MM}`. O limite fica no card Plano de `/admin/clinicas` (padrão 12.000 por mês, ou `LIMITE_MENSAGENS_MES`); acima dele, R$ 0,02 por mensagem. A página da clínica no admin mostra o uso do mês, e a equipe recebe um aviso (uma vez por mês) quando uma clínica passa do limite.
