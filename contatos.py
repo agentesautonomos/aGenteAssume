@@ -163,4 +163,4 @@ async def tratar_pessoal(c: dict, tel: str, nome: str):
     quem = nome or CL.fmt_tel(tel)
     import biblioteca as BIB
     if BIB.tel_responsavel(c):
-        await CL.enviar(c, BIB.tel_responsavel(c), f"Chegou uma conversa pessoal de {quem}, deixei com você.")
+        await CL.enviar_dono(c, BIB.tel_responsavel(c), f"Chegou uma conversa pessoal de {quem}, deixei com você.")

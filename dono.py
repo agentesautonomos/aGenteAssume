@@ -1,8 +1,9 @@
 """
 Conversa com o dono pelo WhatsApp (handoff do Francisco: "Ativação: 7 confirmações pelo WhatsApp").
 
-O dono é o número cadastrado como "WhatsApp da recepção" (recepcao_tel). Quando ele escreve para o número
-da clínica, a mensagem não é tratada como paciente: vem para cá.
+O dono é o número cadastrado como "WhatsApp da recepção" (recepcao_tel). Quem pergunta e avisa é a AGA, pelo número
+de vendas (CL.enviar_dono), e as respostas dele chegam por lá (mensagem_no_numero_da_aga). Se ele escrever para o
+número da clínica, a mensagem também vem para cá, em vez de ser tratada como paciente.
 
 - Ativação: 7 perguntas, uma por vez, com os temas fixos. A pergunta de cada tema vem do nicho
   (campo "perguntas_ativacao", uma por linha); sem isso, usa PERGUNTAS_PADRAO. Endereço e horários,
@@ -120,10 +121,10 @@ async def iniciar(c: dict) -> bool:
     CL.R.delete(_chave(slug))
     txt, sug = texto_pergunta(c, 1)
     CL.R.hset(_chave(slug), mapping={"etapa": 1, "inicio": CL.agora().isoformat(timespec="seconds"), "sugestao": sug})
-    await CL.enviar(c, CL.tel_br(c["recepcao_tel"]),
+    await CL.enviar_dono(c, CL.tel_br(c["recepcao_tel"]),
                     "Oi! Para eu começar a atender os seus pacientes, preciso confirmar 7 coisas com você. "
                     "Leva uns 10 minutos, e o resto eu aprendo no dia a dia.")
-    await CL.enviar(c, CL.tel_br(c["recepcao_tel"]), txt)
+    await CL.enviar_dono(c, CL.tel_br(c["recepcao_tel"]), txt)
     return True
 
 
@@ -159,7 +160,7 @@ async def responder_ativacao(c: dict, texto: str):
         n = 0 if re.match(r"^(nao|não|n|nenhum|nenhuma|ninguem|ninguém)\b", texto.strip().lower()) else CT.adicionar_nunca(slug, texto)
         CL.R.hset(_chave(slug), mapping={"fim": CL.agora().isoformat(timespec="seconds")})
         anotado = f"Anotei {n} número{'s' if n != 1 else ''}: com eles eu não falo. " if n else ""
-        await CL.enviar(c, dono, anotado + FIM_ATIVACAO)
+        await CL.enviar_dono(c, dono, anotado + FIM_ATIVACAO)
         return
     if not 1 <= etapa <= len(TEMAS):
         return
@@ -168,11 +169,11 @@ async def responder_ativacao(c: dict, texto: str):
     _guardar(c, campo, sug if (sug and eh_sim(texto)) else texto)
     if etapa == len(TEMAS):
         CL.R.hset(_chave(slug), mapping={"etapa": etapa + 1, "sugestao": ""})
-        await CL.enviar(c, dono, PERGUNTA_NUNCA)
+        await CL.enviar_dono(c, dono, PERGUNTA_NUNCA)
         return
     txt, sug = texto_pergunta(c, etapa + 1)
     CL.R.hset(_chave(slug), mapping={"etapa": etapa + 1, "sugestao": sug})
-    await CL.enviar(c, dono, txt)
+    await CL.enviar_dono(c, dono, txt)
 
 
 def _pedido_ficha(texto: str, conf: dict) -> str:
@@ -219,6 +220,28 @@ async def mensagem_do_dono(c: dict, texto: str) -> bool:
         return True
     ok = await atualizar_ficha(c, texto)
     if ok:
-        await CL.enviar(c, CL.tel_br(c["recepcao_tel"]), ok)
+        await CL.enviar_dono(c, CL.tel_br(c["recepcao_tel"]), ok)
         return True
     return False
+
+
+def clinica_do_dono(tel: str) -> dict | None:
+    """A clínica ativa deste dono. Com mais de uma, a que está em ativação; depois, a que espera resposta dele."""
+    minhas = [c for c in CL.listar_clinicas() if not c.get("desativada") and CL.situacao(c) == "ativa" and eh_dono(c, tel)]
+    minhas.sort(key=lambda c: (not em_ativacao(c["slug"]), not _espera_resposta(c["slug"])))
+    return minhas[0] if minhas else None
+
+
+def _espera_resposta(slug: str) -> bool:
+    return bool(CL.R.exists(CL.K(slug, "aprovar")) or CL.R.exists(CL.K(slug, "oport_pergunta"))
+                or CL.R.llen(CL.K(slug, "duvidas_fila")))
+
+
+async def mensagem_no_numero_da_aga(tel: str, texto: str) -> bool:
+    """Mensagem que chegou no número de vendas. True se era do dono de uma clínica ativa e foi tratada aqui."""
+    c = clinica_do_dono(tel)
+    if not c:
+        return False
+    if not em_ativacao(c["slug"]) and texto.strip().endswith("?"):
+        return False                # pergunta para a AGA: nunca vira resposta para um paciente
+    return await mensagem_do_dono(c, texto)

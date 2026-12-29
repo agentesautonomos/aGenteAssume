@@ -532,10 +532,23 @@ async def configurar_webhook_zapi(c: dict) -> list:
     return res
 
 
+async def enviar_dono(c: dict, tel: str, texto: str) -> bool:
+    """Perguntas e avisos para o dono saem do número da AGA (o de vendas), nunca do WhatsApp da clínica: muitas vezes
+    os dois são o mesmo, e a clínica estaria escrevendo para ela mesma. Se a AGA não conseguir mandar, vai pelo da clínica."""
+    if await enviar_whatsapp_vendas(tel_br(tel) or tel, texto):
+        return True
+    print(f"CLINICA {c['slug']}: aviso ao dono não saiu pelo número da AGA, tentando pelo da clínica")
+    return await enviar(c, tel, texto)
+
+
+def eh_numero_da_aga(tel: str) -> bool:
+    return bool(WHATSAPP_VENDAS) and tel in variantes_tel(WHATSAPP_VENDAS)
+
+
 async def avisar_recepcao(c: dict, texto: str):
     tel = so_digitos(c.get("responsavel_tel") or c.get("recepcao_tel", ""))
     if tel:
-        await enviar(c, tel, texto)
+        await enviar_dono(c, tel, texto)
 
 
 async def codigo_pareamento_zapi(c: dict, numero: str) -> dict:
@@ -2344,6 +2357,8 @@ async def webhook_clinica(slug: str, chave: str, request: Request):
     tel = so_digitos(d.get("phone", ""))
     if not tel or "@" in str(d.get("phone", "")):
         return {"status": "ignorado"}
+    if eh_numero_da_aga(tel):        # conversa do dono com a AGA (no mesmo WhatsApp da clínica): não é paciente
+        return {"status": "ignorado"}
     if WA.recebida_repetida(d, slug, R):
         return {"status": "repetida"}
     try:
@@ -3872,7 +3887,7 @@ def html_card_ativacao(c: dict) -> str:
         st = "Ainda não feita."
     sem_tel = "" if so_digitos(c.get("recepcao_tel", "")) else " Falta o WhatsApp da recepção."
     return (f'<form method="post" action="/painel/ativacao" class="card"><h2>Ativação pelo WhatsApp</h2>'
-            f'<p style="font-size:14px">O assistente manda 7 perguntas para o WhatsApp da recepção e preenche esta ficha '
+            f'<p style="font-size:14px">A gente manda 7 perguntas pelo número da a gente assume para o WhatsApp da recepção e preenche esta ficha '
             f'com as respostas. {esc(st)}{esc(sem_tel)}</p>'
             f'<div style="margin-top:10px"><button class="btn sec">{"Refazer" if e.get("etapa") else "Começar"} a ativação</button></div>'
             '</form>')
@@ -5452,6 +5467,9 @@ async def aplicar_pagamento(slug: str, d: dict) -> dict | None:
     elif status in ("pending", "in_process", "authorized"):
         c["pagamento_pend"] = {**(c.get("pagamento_pend") or {}), "status": status, "payment_id": pid}
         salvar_clinica(c)
+    elif status in ("rejected", "cancelled") and pid and (c.get("pagamento_pend") or {}).get("payment_id") == pid:
+        c.pop("pagamento_pend", None)                 # nao ha mais nada para esperar deste pagamento
+        salvar_clinica(c)
     return obter_clinica(slug)
 
 
@@ -5620,9 +5638,9 @@ async def pagar_estado(s: dict = Depends(exigir_login)):
 RE_APARELHO = re.compile(r"[\w.:\-]{1,200}", re.ASCII)
 
 
-def _dados_antifraude(s: dict, corpo: dict, titular: str) -> dict:
+def _dados_antifraude(s: dict, corpo: dict, titular: str, celular: bool = False) -> dict:
     """Quem paga e o que compra. Sem isso o Mercado Pago recusa mais cartao bom (cc_rejected_high_risk)."""
-    pagador = {}
+    pagador = {"authentication_type": "MOBILE" if celular else "WEB"}
     partes = " ".join(titular.split())[:120].split(" ", 1)
     if partes[0]:
         pagador["first_name"] = partes[0]
@@ -5633,9 +5651,36 @@ def _dados_antifraude(s: dict, corpo: dict, titular: str) -> dict:
         pagador["phone"] = {"area_code": tel[2:4], "number": tel[4:]}
     info = {"items": [{"id": "aga-periodo", "title": corpo["description"], "description": corpo["description"],
                        "category_id": "services", "quantity": 1, "unit_price": corpo["transaction_amount"]}]}
-    if pagador:
-        info["payer"] = pagador
+    info["payer"] = pagador
     return info
+
+
+MOTIVOS_CARTAO = {
+    "cc_rejected_high_risk": "A segurança do Mercado Pago não aprovou esta compra. Pague com Pix, que libera na hora, "
+                             "ou use outro cartão.",
+    "cc_rejected_insufficient_amount": "Saldo ou limite insuficiente.",
+    "cc_rejected_bad_filled_security_code": "Código de segurança errado.",
+    "cc_rejected_bad_filled_date": "Data de validade errada.",
+    "cc_rejected_bad_filled_card_number": "Número do cartão errado.",
+    "cc_rejected_call_for_authorize": "O banco pediu para você autorizar o pagamento. Ligue para ele e tente de novo.",
+    "cc_rejected_3ds_challenge": "O banco não confirmou que era você. Tente de novo ou pague com Pix.",
+}
+
+
+def _resposta_cartao(slug: str, d: dict) -> dict:
+    """O que a tela faz com o pagamento: seguir, abrir a confirmacao do banco (3DS) ou mostrar a recusa."""
+    st, detalhe = d.get("status"), d.get("status_detail") or ""
+    if st == "approved":
+        return {"ok": True, "ir": "/painel/whatsapp?pago=1"}
+    if st == "pending" and detalhe == "pending_challenge":
+        tds = d.get("three_ds_info") or {}
+        url = str(tds.get("external_resource_url") or "")
+        return {"ok": True, "confirmar": {"id": str(d.get("id")), "url": url if url.startswith("https://") else "",
+                                          "creq": str(tds.get("creq") or "")}}
+    if st in ("in_process", "pending"):
+        return {"ok": True, "ir": "/painel?msg=" + quote("O cartão está em análise. Assim que aprovar, a gente libera sozinho.")}
+    print(f"MP cartao {slug}: pagamento {d.get('id')} {st} {detalhe}")
+    return {"ok": False, "erro": "Cartão recusado. " + MOTIVOS_CARTAO.get(detalhe, "Tente outro cartão ou o Pix.")}
 
 
 @router.post("/pagar/cartao")
@@ -5651,14 +5696,16 @@ async def pagar_cartao(request: Request, s: dict = Depends(exigir_login)):
     if not valor or not MP_TOKEN or not f.get("token") or not RE_EMAIL.match(email):
         return {"ok": False, "erro": "Confira os dados do cartão e o e-mail."}
     corpo = {**_corpo_pagamento(c, valor, desc), "token": f["token"], "installments": int(f.get("installments") or 1),
-             "payment_method_id": f.get("payment_method_id"), "payer": {"email": email}}
+             "payment_method_id": f.get("payment_method_id"), "payer": {"email": email},
+             # 3DS: na duvida, o banco pede para o dono do cartao confirmar, em vez de o Mercado Pago recusar direto
+             "three_d_secure_mode": "optional", "capture": True, "binary_mode": False}
     if f.get("issuer_id"):
         corpo["issuer_id"] = f["issuer_id"]
     ident = payer.get("identification") or {}
     if ident.get("number"):
         corpo["payer"]["identification"] = {"type": ident.get("type") or "CPF", "number": so_digitos(ident["number"])}
     titular = str(f.get("titular") or "")
-    corpo["additional_info"] = _dados_antifraude(s, corpo, titular)
+    corpo["additional_info"] = _dados_antifraude(s, corpo, titular, "Mobi" in request.headers.get("user-agent", ""))
     for k in ("first_name", "last_name"):
         if corpo["additional_info"].get("payer", {}).get(k):
             corpo["payer"][k] = corpo["additional_info"]["payer"][k]
@@ -5667,30 +5714,51 @@ async def pagar_cartao(request: Request, s: dict = Depends(exigir_login)):
     if code >= 300:
         print(f"MP cartao {c['slug']}: {code} {str(d)[:400]}")
         return {"ok": False, "erro": "O Mercado Pago não aceitou o pagamento. Confira os dados e tente de novo."}
-    c = await aplicar_pagamento(c["slug"], d) or c
-    st = d.get("status")
-    if st == "approved":
-        return {"ok": True, "ir": "/painel/whatsapp?pago=1"}
-    if st in ("in_process", "pending"):
-        return {"ok": True, "ir": "/painel?msg=" + quote("O cartão está em análise. Assim que aprovar, a gente libera sozinho.")}
-    print(f"MP cartao {c['slug']}: pagamento {d.get('id')} {st} {d.get('status_detail')}")
-    motivos = {"cc_rejected_high_risk": "A segurança do Mercado Pago não aprovou esta compra. Pague com Pix, que libera na hora, "
-                                        "ou use outro cartão.",
-               "cc_rejected_insufficient_amount": "Saldo ou limite insuficiente.",
-               "cc_rejected_bad_filled_security_code": "Código de segurança errado.",
-               "cc_rejected_bad_filled_date": "Data de validade errada.",
-               "cc_rejected_bad_filled_card_number": "Número do cartão errado.",
-               "cc_rejected_call_for_authorize": "O banco pediu para você autorizar o pagamento. Ligue para ele e tente de novo."}
-    return {"ok": False, "erro": "Cartão recusado. " + motivos.get(d.get("status_detail", ""), "Tente outro cartão ou o Pix.")}
+    await aplicar_pagamento(c["slug"], d)
+    return _resposta_cartao(c["slug"], d)
+
+
+@router.get("/pagar/cartao/estado")
+async def pagar_cartao_estado(id: str = "", s: dict = Depends(exigir_login)):
+    """A tela pergunta aqui enquanto o banco confirma o cartao (3DS)."""
+    slug = s["clinica"]["slug"]
+    if not MP_TOKEN or not re.fullmatch(r"[0-9A-Za-z]{1,40}", id):
+        return {"ok": False, "erro": "Não achei esse pagamento. Tente de novo."}
+    code, d = await mp("GET", f"/v1/payments/{id}")
+    if code != 200:
+        return {"ok": True, "espera": True}
+    if slug_do_pagamento(d) != slug:
+        return {"ok": False, "erro": "Não achei esse pagamento. Tente de novo."}
+    await aplicar_pagamento(slug, d)
+    r = _resposta_cartao(slug, d)
+    return {"ok": True, "espera": True} if r.get("confirmar") else r
 
 
 def html_cartao(valor: float, email: str) -> str:
     if not MP_PUBLIC_KEY:
         return ""
     return f"""<div id="cartao-box" style="margin-top:12px"></div><div id="cartao-erro" class="aviso erro" style="display:none"></div>
+<div id="cartao-banco" style="display:none;margin-top:12px"><p style="font-size:14px">Seu banco pediu uma confirmação. Siga os passos abaixo e não feche esta página.</p>
+<iframe name="banco3ds" title="Confirmação do banco" style="width:100%;height:520px;border:1px solid var(--linha,#D7DDE6);border-radius:12px"></iframe></div>
 <script src="https://sdk.mercadopago.com/js/v2"></script>
 <script>
 (function(){{
+function el(i){{return document.getElementById(i)}}
+function falha(t){{var e=el('cartao-erro');e.textContent=t;e.style.display='block';
+  el('cartao-banco').style.display='none';el('cartao-box').style.display=''}}
+function confirmar(c){{
+  el('cartao-erro').style.display='none';el('cartao-box').style.display='none';el('cartao-banco').style.display='block';
+  var f=document.createElement('form');f.method='post';f.action=c.url;f.target='banco3ds';f.style.display='none';
+  var i=document.createElement('input');i.name='creq';i.value=c.creq;f.appendChild(i);document.body.appendChild(f);f.submit();
+  var fim=Date.now()+360000,acabou=false,indo=false;
+  function ver(){{if(acabou||indo)return;indo=true;
+    fetch('/pagar/cartao/estado?id='+encodeURIComponent(c.id),{{credentials:'same-origin'}}).then(function(r){{return r.json()}})
+    .then(function(d){{indo=false;if(d.espera){{if(Date.now()>fim){{parar();falha('O tempo para confirmar no banco acabou. Tente de novo ou pague com Pix.')}}return}}
+      parar();if(d.ok)location.href=d.ir;else falha(d.erro)}}).catch(function(){{indo=false}})}}
+  function parar(){{acabou=true;clearInterval(t);window.removeEventListener('message',aviso)}}
+  function aviso(e){{if(e.data&&e.data.status==='COMPLETE')ver()}}
+  window.addEventListener('message',aviso);var t=setInterval(ver,4000);
+}}
 var mp=new MercadoPago({json.dumps(MP_PUBLIC_KEY)},{{locale:'pt-BR'}});
 mp.bricks().create('cardPayment','cartao-box',{{
   initialization:{{amount:{valor:.2f},payer:{{email:{json.dumps(email)}}}}},
@@ -5700,8 +5768,9 @@ mp.bricks().create('cardPayment','cartao-box',{{
       dados.aparelho=window.MP_DEVICE_SESSION_ID||'';dados.titular=(extra&&extra.cardholderName)||'';
       return fetch('/pagar/cartao',{{method:'POST',credentials:'same-origin',
       headers:{{'Content-Type':'application/json'}},body:JSON.stringify(dados)}}).then(function(r){{return r.json()}})
-      .then(function(d){{if(d.ok){{location.href=d.ir;return}}var e=document.getElementById('cartao-erro');
-        e.textContent=d.erro;e.style.display='block';throw new Error(d.erro)}})}}}}}});
+      .then(function(d){{if(d.confirmar&&d.confirmar.url){{confirmar(d.confirmar);return}}
+        if(d.ok&&d.ir){{location.href=d.ir;return}}
+        falha(d.erro||'Não deu para abrir a confirmação do banco. Tente de novo ou pague com Pix.');throw new Error('cartao')}})}}}}}});
 }})();
 </script>"""
 
