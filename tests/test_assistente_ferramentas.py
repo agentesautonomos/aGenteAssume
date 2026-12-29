@@ -81,14 +81,14 @@ def test_sem_horario_ja_traz_proximas_opcoes(ferramenta, relogio):
 def test_alem_da_janela_nao_diz_que_o_profissional_nao_atende(ferramenta):
     r = ferramenta("ver_horarios_livres", profissional="Dra. Ana Souza", data_inicial="2027-01-20", dias=3)
     assert "Não ofereça" not in r
-    assert "30 dias" in r
+    assert "sem horário nesse dia" in r            # o motivo não é dito ao paciente (Parte 1 de 29/12)
 
 
 def test_dia_bloqueado_nao_diz_que_o_profissional_nao_atende(ferramenta, conf):
     AG.bloquear(SLUG, None, date(2026, 11, 24), "", "", "Dedetização")
     r = ferramenta("ver_horarios_livres", profissional="Dra. Ana Souza", data_inicial="2026-11-24", dias=1)
     assert "Sem horário" in r
-    assert "bloque" in r.lower() or "ocupad" in r.lower()
+    assert "sem horário nesse dia" in r and "Dedetização" not in r
 
 
 def test_agenda_cheia_no_dia(ferramenta, conf):

@@ -298,3 +298,29 @@ def test_dia_pedido_e_feriado(conf, relogio):
         assert not CL.feriado_sem_avisar(pedido, "Dia 25 é feriado. " + oferta, conf)
         assert not CL.feriado_sem_avisar(pedido, oferta, {**conf, "atende_feriados": "1"})
     assert not CL.feriado_sem_avisar("Tem horário 28/12?", oferta, conf)
+    for pedido in ("Tem horário dia 25?", "Tem sexta de manhã?"):              # 25/12/2026 é sexta
+        assert "feriado" in CL.feriado_sem_avisar(pedido, "Nesse dia a gente não atende. " + oferta, conf)
+    assert not CL.feriado_sem_avisar("Sexta não posso", oferta, conf)
+    assert not CL.feriado_sem_avisar("Tem horário quinta?", oferta, conf)
+    dom = {"id": "x", "nome": "Dra. Ana", "semana": {}}
+    assert "feriado" in CL.AG.motivo_sem_horario("s", conf, dom, dt.date(2026, 12, 25))      # feriado vem antes de "não atende"
+
+
+def test_so_feriado_e_dia_sem_atender_sao_explicados(conf):
+    r = CL.REGRA_DIA_SEM_HORARIO
+    assert "diga só que nesse dia não tem horário" in r and "não pediu" in r
+    p = CL.montar_prompt(CLINICA, conf)
+    assert r in p and "14h ou 15h com a Dra. Ana, ou 16h" not in p
+
+
+def test_data_entre_parenteses_e_corrigida_sem_reescrever():
+    import datetime as dt
+    txt, probs = CL.revisar_resposta("Não tem horário na quinta (26/11). Na segunda, 30/11, ele tem 14h. Pode ser?", dt.date(2026, 11, 23))
+    assert "quinta 26/11." in txt and not any("parênteses" in x for x in probs)
+
+
+def test_nao_conta_que_a_agenda_esta_cheia():
+    for r in ("Nesta quinta, 26/11, a agenda está cheia. Tenho segunda às 14h.", "Quinta está tudo ocupado.", "O Dr. Fabio está com a agenda lotada."):
+        assert "nesse dia não tem horário" in CL.contou_o_motivo(r)
+    for r in ("Nesse dia não tem horário. Tenho segunda 30/11 às 14h.", "Dia 25 é feriado. Tenho dia 26 às 9h.", "O Dr. Fabio não atende na quarta."):
+        assert not CL.contou_o_motivo(r)
