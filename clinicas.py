@@ -3023,6 +3023,9 @@ def painel_devolver(tel: str, s: dict = Depends(exigir_login)):
     tel = so_digitos(tel)
     if R.exists(K(slug, "conv", tel)):
         devolver(slug, tel)
+        # escolha da equipe vale mais que a regra dos 6 meses; se responderem pelo celular de novo, ela volta a contar
+        R.hdel(K(slug, "conv", tel), "ultimo_dono_em")
+        R.hset(K(slug, "conv", tel), "dono_checado", "1")
     return RedirectResponse(f"/painel/conversa/{tel}", status_code=303)
 
 
