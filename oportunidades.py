@@ -123,5 +123,5 @@ async def responder(c: dict, texto: str) -> bool:
         return False
     CL.R.delete(CL.K(slug, "oport_pergunta"))
     import biblioteca as BIB
-    await CL.enviar(c, BIB.tel_responsavel(c), msg)
+    await CL.enviar_dono(c, BIB.tel_responsavel(c), msg)
     return True

@@ -532,10 +532,23 @@ async def configurar_webhook_zapi(c: dict) -> list:
     return res
 
 
+async def enviar_dono(c: dict, tel: str, texto: str) -> bool:
+    """Perguntas e avisos para o dono saem do número da AGA (o de vendas), nunca do WhatsApp da clínica: muitas vezes
+    os dois são o mesmo, e a clínica estaria escrevendo para ela mesma. Se a AGA não conseguir mandar, vai pelo da clínica."""
+    if await enviar_whatsapp_vendas(tel_br(tel) or tel, texto):
+        return True
+    print(f"CLINICA {c['slug']}: aviso ao dono não saiu pelo número da AGA, tentando pelo da clínica")
+    return await enviar(c, tel, texto)
+
+
+def eh_numero_da_aga(tel: str) -> bool:
+    return bool(WHATSAPP_VENDAS) and tel in variantes_tel(WHATSAPP_VENDAS)
+
+
 async def avisar_recepcao(c: dict, texto: str):
     tel = so_digitos(c.get("responsavel_tel") or c.get("recepcao_tel", ""))
     if tel:
-        await enviar(c, tel, texto)
+        await enviar_dono(c, tel, texto)
 
 
 async def codigo_pareamento_zapi(c: dict, numero: str) -> dict:
@@ -2344,6 +2357,8 @@ async def webhook_clinica(slug: str, chave: str, request: Request):
     tel = so_digitos(d.get("phone", ""))
     if not tel or "@" in str(d.get("phone", "")):
         return {"status": "ignorado"}
+    if eh_numero_da_aga(tel):        # conversa do dono com a AGA (no mesmo WhatsApp da clínica): não é paciente
+        return {"status": "ignorado"}
     if WA.recebida_repetida(d, slug, R):
         return {"status": "repetida"}
     try:
@@ -3872,7 +3887,7 @@ def html_card_ativacao(c: dict) -> str:
         st = "Ainda não feita."
     sem_tel = "" if so_digitos(c.get("recepcao_tel", "")) else " Falta o WhatsApp da recepção."
     return (f'<form method="post" action="/painel/ativacao" class="card"><h2>Ativação pelo WhatsApp</h2>'
-            f'<p style="font-size:14px">O assistente manda 7 perguntas para o WhatsApp da recepção e preenche esta ficha '
+            f'<p style="font-size:14px">A gente manda 7 perguntas pelo número da a gente assume para o WhatsApp da recepção e preenche esta ficha '
             f'com as respostas. {esc(st)}{esc(sem_tel)}</p>'
             f'<div style="margin-top:10px"><button class="btn sec">{"Refazer" if e.get("etapa") else "Começar"} a ativação</button></div>'
             '</form>')

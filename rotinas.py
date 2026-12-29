@@ -126,14 +126,14 @@ async def resumos(agora: datetime):
         conf = CL.obter_conf(c["slug"])
         try:
             if sabado:
-                await CL.enviar(c, _dono(c), texto_resumo(c, numeros_da_semana(c["slug"], conf, agora)))
+                await CL.enviar_dono(c, _dono(c), texto_resumo(c, numeros_da_semana(c["slug"], conf, agora)))
                 import oportunidades as OP
                 sug = OP.sugestao_da_semana(c["slug"], agora)
                 if sug:
-                    await CL.enviar(c, _dono(c), sug)
+                    await CL.enviar_dono(c, _dono(c), sug)
             else:
                 n = numeros_da_semana(c["slug"], conf, agora - timedelta(days=2))
-                await CL.enviar(c, _dono(c), texto_segunda(c, (n["no_horario"] + n["fora"]) > 0))
+                await CL.enviar_dono(c, _dono(c), texto_segunda(c, (n["no_horario"] + n["fora"]) > 0))
         except Exception as e:
             print(f"ROTINA {c['slug']} {marca}: {e}")
 

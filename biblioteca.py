@@ -154,7 +154,7 @@ async def enviar_proxima(c: dict):
         return
     d["enviada"] = CL.agora().isoformat(timespec="seconds")
     CL.R.hset(CL.K(slug, "duvidas"), did, json.dumps(d, ensure_ascii=False))
-    await CL.enviar(c, tel_responsavel(c), _texto_duvida(d))
+    await CL.enviar_dono(c, tel_responsavel(c), _texto_duvida(d))
 
 
 def esperando(slug: str) -> list:
@@ -190,7 +190,7 @@ async def responder_duvida(c: dict, texto: str) -> bool:
     from dono import eh_sim
     lacuna = tem_lacuna(d.get("sugestao") or "")
     if (lacuna and eh_sim(texto)) or tem_lacuna(texto):
-        await CL.enviar(c, tel_responsavel(c), "Preciso da resposta completa: troque o que está entre colchetes "
+        await CL.enviar_dono(c, tel_responsavel(c), "Preciso da resposta completa: troque o que está entre colchetes "
                                                "pelo que vale na sua clínica e me manda de novo.")
         return True
     CL.R.lpop(CL.K(slug, "duvidas_fila"))
@@ -202,7 +202,7 @@ async def responder_duvida(c: dict, texto: str) -> bool:
     CL.R.hset(CL.K(slug, "duvidas"), did, json.dumps(d, ensure_ascii=False))
     CL.R.set(CL.K(slug, "aprovar"), json.dumps({"pergunta": d["pergunta"], "resposta": resposta,
                                                 "modelo": bool(d.get("sugestao"))}, ensure_ascii=False), ex=7 * 86400)
-    await CL.enviar(c, tel_responsavel(c),
+    await CL.enviar_dono(c, tel_responsavel(c),
                     f"Respondi para {d.get('nome') or CL.fmt_tel(d['tel'])}. Posso responder sempre assim quando perguntarem isso?")
     return True
 
@@ -219,12 +219,12 @@ async def responder_aprovacao(c: dict, texto: str) -> bool:
         aprovar(slug, a["pergunta"], a["resposta"], f"WhatsApp {CL.fmt_tel(tel_responsavel(c))}",
                 "nicho" if a.get("modelo") else "whatsapp")
         CL.R.delete(CL.K(slug, "aprovar"))
-        await CL.enviar(c, tel_responsavel(c), "Combinado. Da próxima vez eu já respondo, sem te chamar.")
+        await CL.enviar_dono(c, tel_responsavel(c), "Combinado. Da próxima vez eu já respondo, sem te chamar.")
         await enviar_proxima(c)
         return True
     if _NAO.match(_norm(texto)):
         CL.R.delete(CL.K(slug, "aprovar"))
-        await CL.enviar(c, tel_responsavel(c), "Tudo bem. Se perguntarem de novo, eu te chamo.")
+        await CL.enviar_dono(c, tel_responsavel(c), "Tudo bem. Se perguntarem de novo, eu te chamo.")
         await enviar_proxima(c)
         return True
     return False

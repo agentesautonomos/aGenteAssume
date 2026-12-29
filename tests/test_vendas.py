@@ -107,3 +107,23 @@ def test_link_entra_no_texto_da_parte2(m):
     s = _system(m)
     assert f"entre em https://app.exemplo/entrar?tel={TEL}." in s and "[link]" not in s
     assert "Resposta à opção 1" in s
+
+
+def test_resposta_do_dono_na_ativacao_nao_vai_para_a_ia_de_vendas(m, monkeypatch):
+    import asyncio
+    import dono as DONO
+    vistas = []
+
+    async def dono(tel, texto):
+        vistas.append(texto)
+        return True
+
+    async def ia(*a):
+        raise AssertionError("não deveria chamar a IA de vendas")
+    monkeypatch.setattr(DONO, "mensagem_no_numero_da_aga", dono)
+    monkeypatch.setattr(m, "chamar_claude", ia)
+    monkeypatch.setattr(m, "DEBOUNCE_SEGUNDOS", 0)
+    m.r.rpush(f"{m.FILA_PREFIX}{TEL}", "Não")
+    m.r.set(f"{m.FILA_SEQ_PREFIX}{TEL}", 1)
+    asyncio.run(m._responder_apos_espera(TEL, 1))
+    assert vistas == ["Não"]
