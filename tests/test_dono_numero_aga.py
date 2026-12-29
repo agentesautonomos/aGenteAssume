@@ -93,3 +93,57 @@ def test_pergunta_do_dono_para_a_aga_nunca_vai_para_o_paciente(cena):
     CL.R.hset(CL.K(SLUG, "duvidas"), "d1", '{"tel": "5511977776666", "pergunta": "Atende criança?", "enviada": "1"}')
     assert not rodar(DONO.mensagem_no_numero_da_aga(UNICO, "Quando vence a minha mensalidade?"))
     assert CL.R.llen(CL.K(SLUG, "duvidas_fila")) == 1 and not clinica
+
+
+SETE = ["Eu mesmo", "sim", "8h às 18h", "R$ 150", "Particular", "Pix", "sim"]
+
+
+def _ativar(c, monkeypatch, estado="conectado", respostas=SETE, **extra):
+    CL.salvar_clinica({**c, "bot_ativo": False, **extra})
+
+    async def status(c_):
+        return {"estado": estado, "detalhe": ""}
+    monkeypatch.setattr(CL, "status_conexao", status)
+    rodar(DONO.iniciar(CL.obter_clinica(SLUG)))
+    for r in respostas:
+        assert not CL.obter_clinica(SLUG)["bot_ativo"]
+        rodar(DONO.mensagem_no_numero_da_aga(UNICO, r))
+
+
+def test_liga_logo_depois_da_setima_resposta(cena, monkeypatch):
+    c, aga, _ = cena
+    _ativar(c, monkeypatch)
+    assert CL.obter_clinica(SLUG)["bot_ativo"] and aga[-1][1] == DONO.PERGUNTA_NUNCA
+    rodar(DONO.mensagem_no_numero_da_aga(UNICO, "Mãe 51 98888-7777"))        # a opcional vale quando chegar
+    assert "98888-7777" in CL.obter_conf(SLUG)["nunca_atender"] and aga[-1][1].endswith(DONO.FIM_ATIVACAO)
+
+
+@pytest.mark.parametrize("extra,estado", [({}, "desconectado"), ({"ja_ligou": True}, "conectado")])
+def test_nao_liga_sem_whatsapp_nem_contra_a_escolha_do_dono(cena, monkeypatch, extra, estado):
+    _ativar(cena[0], monkeypatch, estado, **extra)
+    assert not CL.obter_clinica(SLUG)["bot_ativo"]
+
+
+def test_respondeu_antes_de_conectar_liga_na_conexao(cena, monkeypatch):
+    _ativar(cena[0], monkeypatch, "desconectado")
+
+    async def nada(*a, **k):
+        return True
+    monkeypatch.setattr(CL, "avisar_equipe_aga", nada)
+    rodar(CL.evento_conexao(CL.obter_clinica(SLUG), "open"))
+    assert CL.obter_clinica(SLUG)["bot_ativo"] and DONO.estado(SLUG)["etapa"] == "8"      # não recomeça as perguntas
+
+
+def test_opcional_sem_resposta_nao_engole_a_duvida_de_um_paciente(cena, monkeypatch):
+    c, aga, clinica = cena
+    _ativar(c, monkeypatch)
+    import biblioteca as BIB
+    vistas = []
+
+    async def duvida(c_, texto):
+        vistas.append(texto)
+        return True
+    monkeypatch.setattr(BIB, "responder_duvida", duvida)
+    CL.R.rpush(CL.K(SLUG, "duvidas_fila"), "d1")
+    rodar(DONO.mensagem_no_numero_da_aga(UNICO, "Não, só a partir dos 6 anos"))
+    assert vistas == ["Não, só a partir dos 6 anos"] and DONO._falta_a_opcional(SLUG)

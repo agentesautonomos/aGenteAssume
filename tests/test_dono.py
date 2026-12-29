@@ -45,7 +45,7 @@ def test_ativacao_faz_as_7_perguntas_e_preenche_a_ficha(clinica):
             assert "Do que a gente conhece do seu negócio: Rua das Flores" in env[-1][1]
             assert "Google" not in env[-1][1]
         rodar(DONO.responder_ativacao(c, r))
-    assert "nunca devo atender" in env[-1][1] and DONO.em_ativacao(SLUG)     # passo opcional
+    assert "nunca devo atender" in env[-1][1] and DONO._falta_a_opcional(SLUG)     # passo opcional
     rodar(DONO.responder_ativacao(c, "Mãe 51 98888-7777\nJoão (51) 97777-6666"))
     assert "Anotei 2 números" in env[-1][1]
     import contatos as CT
