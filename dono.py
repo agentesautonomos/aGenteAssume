@@ -11,7 +11,10 @@ número da clínica, a mensagem também vem para cá, em vez de ser tratada como
   Preço, condição e pagamento nunca são sugeridos. Não se cita a fonte.
 - Fora da ativação: "a consulta agora é R$ 180" atualiza a ficha (a IA só aponta o campo e o valor).
 
-Estado: cl:{slug}:ativacao (hash: etapa 1..7, inicio, fim, sugestao).
+- Depois da 7ª resposta o assistente liga sozinho, se o WhatsApp está conectado (_ligar_assistente). A pergunta
+  opcional dos números que ele nunca atende (etapa 8) não segura nada: a resposta vale quando chegar.
+
+Estado: cl:{slug}:ativacao (hash: etapa 1..8, inicio, fim, sugestao).
 """
 import re
 import unicodedata
@@ -83,8 +86,44 @@ def estado(slug: str) -> dict:
 
 
 def em_ativacao(slug: str) -> bool:
+    """Ainda faltam respostas das 7."""
     e = estado(slug)
-    return bool(e.get("etapa")) and not e.get("fim")
+    return 1 <= int(e.get("etapa") or 0) <= len(TEMAS) and not e.get("fim")
+
+
+def _falta_a_opcional(slug: str) -> bool:
+    e = estado(slug)
+    return int(e.get("etapa") or 0) == len(TEMAS) + 1 and not e.get("fim")
+
+
+def _responde_a_opcional(slug: str, texto: str) -> bool:
+    """O assistente já está atendendo: esta mensagem é a lista de números ou a resposta de outra pergunta?"""
+    if any(CL.tel_br(linha) for linha in texto.splitlines()):
+        return True
+    return not _espera_resposta(slug) and bool(re.match(r"^(nao|n|nenhum|nenhuma|ninguem)\b", _norm(texto)))
+
+
+async def _ligar_assistente(slug: str):
+    """Liga o assistente depois das 7 respostas, com o WhatsApp conectado. Só uma vez: se alguém já ligou ou desligou
+    no painel, vale o que a pessoa escolheu."""
+    c = CL.obter_clinica(slug)
+    if not c or c.get("bot_ativo") or c.get("ja_ligou") or c.get("desativada") or CL.situacao(c) != "ativa":
+        return
+    if not c.get("conectado_em") and (await CL.status_conexao(c))["estado"] != "conectado":
+        return                      # quando conectar, evento_conexao chama de novo
+    c = CL.obter_clinica(slug)
+    c["bot_ativo"] = c["ja_ligou"] = True
+    CL.salvar_clinica(c)
+    print(f"CLINICA {slug}: assistente ligado no fim da ativação")
+
+
+async def ao_conectar(c: dict):
+    """Primeira conexão do WhatsApp da clínica: começa as 7 perguntas ou, se já foram respondidas, liga o assistente."""
+    e = estado(c["slug"])
+    if not e.get("etapa"):
+        await iniciar(c)
+    elif not em_ativacao(c["slug"]):
+        await _ligar_assistente(c["slug"])
 
 
 def perguntas(c: dict) -> list:
@@ -169,6 +208,7 @@ async def responder_ativacao(c: dict, texto: str):
     _guardar(c, campo, sug if (sug and eh_sim(texto)) else texto)
     if etapa == len(TEMAS):
         CL.R.hset(_chave(slug), mapping={"etapa": etapa + 1, "sugestao": ""})
+        await _ligar_assistente(slug)
         await CL.enviar_dono(c, dono, PERGUNTA_NUNCA)
         return
     txt, sug = texto_pergunta(c, etapa + 1)
@@ -212,6 +252,10 @@ async def mensagem_do_dono(c: dict, texto: str) -> bool:
     if em_ativacao(c["slug"]):
         await responder_ativacao(c, texto)
         return True
+    opcional = _falta_a_opcional(c["slug"])
+    if opcional and _responde_a_opcional(c["slug"], texto):
+        await responder_ativacao(c, texto)
+        return True
     import biblioteca as BIB
     import oportunidades as OP
     if await OP.responder(c, texto):
@@ -221,6 +265,9 @@ async def mensagem_do_dono(c: dict, texto: str) -> bool:
     ok = await atualizar_ficha(c, texto)
     if ok:
         await CL.enviar_dono(c, CL.tel_br(c["recepcao_tel"]), ok)
+        return True
+    if opcional and not texto.strip().endswith("?"):      # "minha mãe e meu irmão": sem número, encerra a pergunta
+        await responder_ativacao(c, texto)
         return True
     return False
 

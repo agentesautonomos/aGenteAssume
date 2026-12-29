@@ -701,8 +701,7 @@ async def evento_conexao(c: dict, estado: str):
             marcar_etapa(c["slug"], "conectou")
             await avisar_equipe_aga(f"{c['nome']} conectou o WhatsApp.", "Clínica conectou o WhatsApp")
             import dono as DONO
-            if not DONO.estado(c["slug"]).get("etapa"):
-                await DONO.iniciar(c)
+            await DONO.ao_conectar(c)
 
 
 # ============================================================
@@ -2913,6 +2912,7 @@ def painel_assistente(ligar: str = Form("0"), s: dict = Depends(exigir_login)):
     if ligar == "1" and situacao(c) != "ativa":
         return RedirectResponse("/painel?msg=Para+ligar+o+assistente,+assine+primeiro.", status_code=303)
     c["bot_ativo"] = ligar == "1"
+    c["ja_ligou"] = True              # a pessoa já escolheu: o fim da ativação não mexe mais nisso
     salvar_clinica(c)
     m = "Assistente ligado." if c["bot_ativo"] else "Assistente desligado. As mensagens continuam chegando aqui, mas ninguém responde automaticamente."
     return RedirectResponse(f"/painel?msg={m}", status_code=303)
