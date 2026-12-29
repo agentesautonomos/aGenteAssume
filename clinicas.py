@@ -1193,7 +1193,8 @@ def sugestao_txt(por_prof: list, maximo: int = 2, periodo: str = "") -> str:
             partes.append(f"{dia_falado(d)} às {horas} com {nome_conversa(p['nome'])}")
     return (f"SUGESTÃO PARA OFERECER (no máximo {maximo} horários no total; escreva o dia exatamente assim): "
             + "; ".join(partes) + ". É só uma sugestão: todos os horários das listas acima estão livres. "
-            "Se o paciente pedir outro que está na lista, ele tem esse horário.")
+            "Se o paciente pedir outro que está na lista, ele tem esse horário. "
+            "Não cite outra data com vaga além dessas: se ele quiser outra opção, ele pede, e aí você oferece mais dois horários da lista.")
 
 
 def _motivos(slug: str, conf: dict, prof: dict, datas: list, sim: bool, periodo: str = "") -> list:
@@ -1762,6 +1763,21 @@ def _horarios_oferecidos(fala: str, fora=()) -> set:
     return {(d, h) for d, h in out if d or h not in com_dia}
 
 
+_RE_VAGA = re.compile(r"pr[óo]xim[ao]|\bvagas?\b|\blivres?\b|dispon[íi]ve(?:l|is)|\btamb[ée]m\b|\b(?:tem|tenho|temos|h[áa])\b", re.I)
+
+
+def datas_a_mais(fala: str, ofertas: set) -> list:
+    """Datas com vaga citadas além dos horários oferecidos ("a próxima quinta com vaga é 03/12, mas tenho 30/11 às 14h")."""
+    oferecidas = {d for d, _ in ofertas if d}
+    if not oferecidas:
+        return []
+    out = []
+    for parte in re.split(r"[.!?;\n]|,? (?:mas|por[ée]m)\b|,? e (?=(?:a |o )?pr[óo]xim)", fala, flags=re.I):
+        if _RE_VAGA.search(parte) and not re.search(r"\bn[ãa]o\b|\bsem (?:vaga|hor[áa]rio)|\bferiado\b|\bsua consulta\b", parte, re.I):
+            out += [m.group(0) for m in _RE_DATA.finditer(parte) if m.group(0) not in oferecidas and m.group(0) not in out]
+    return out
+
+
 def revisar_resposta(texto: str, hoje=None, conf=None, hora=None, ja_marcadas=()) -> tuple:
     """Confere a resposta antes de mandar ao paciente.
     Corrige sozinho o que da para corrigir com certeza (dia da semana errado ao lado de uma data) e
@@ -1819,6 +1835,10 @@ def revisar_resposta(texto: str, hoje=None, conf=None, hora=None, ja_marcadas=()
     ofertas = _horarios_oferecidos(fala, ja_marcadas)
     if len(ofertas) > 2:
         problemas.append(f"ofereceu {len(ofertas)} horários; ofereça no máximo 2 no total")
+    a_mais = datas_a_mais(fala, ofertas)
+    if a_mais:
+        problemas.append(f"citou outra data com vaga ({', '.join(a_mais)}) além dos horários oferecidos; tire essa data e fique só "
+                         "nos dois horários: se o paciente quiser outra opção, ele pede")
     if fala.count("?") > 1:
         problemas.append("fez mais de uma pergunta; deixe só uma")
     if "(" in fala or re.search(r"\bsobrenome\b", fala, re.I):
