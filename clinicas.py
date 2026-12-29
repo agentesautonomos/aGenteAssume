@@ -1535,6 +1535,15 @@ def feriado_sem_avisar(pedido: str, resposta: str, conf: dict) -> str:
     return ""
 
 
+def contou_o_motivo(resposta: str) -> str:
+    """Parte 1 (29/12): dia cheio ou bloqueado é só "nesse dia não tem horário"."""
+    if not re.search(r"\b(?:agenda|dia|hor[áa]rios?)\b[^.!?\n]{0,40}\b(?:chei[ao]s?|lotad[ao]s?|bloquead[ao]s?|fechada)\b"
+                     r"|\b(?:tudo|todos) (?:ocupad|preenchid|tomad)[ao]s?\b|\best[áa] lotad[ao]\b", resposta, re.I):
+        return ""
+    return ("contou o motivo de não ter horário (cheio, lotado, bloqueado): diga só que nesse dia não tem horário "
+            "e ofereça no máximo dois horários de outro dia")
+
+
 def cancelou_sem_avisar(resposta: str, ctx: dict) -> str:
     """Cancelou na agenda e a mensagem não conta isso ao paciente."""
     feitas = [m for m in ctx.get("mudancas", []) if m["acao"] == "cancelada"]
@@ -2140,7 +2149,7 @@ async def conversar_ia(system: str, msgs: list, ctx: dict, chave_tokens: str) ->
             problemas += graves + [x for x in (negou_sem_consultar(ultima, final, agenda, ctx["conf"]),
                                                preco_sem_resposta(ultima, final), cancelou_sem_avisar(final, ctx),
                                                perguntou_pagamento(final, msgs_orig), sem_nome, nao_disse_que_nao_atende(final, ctx),
-                                               feriado_sem_avisar(ultima, final, ctx["conf"]),
+                                               feriado_sem_avisar(ultima, final, ctx["conf"]), contou_o_motivo(final),
                                                ofereceu_sem_consultar(final, agenda, msgs_orig, ficha, marcadas, ctx["conf"])) if x]
             obrigar = "" if RE_ENC.search(final) else falta_marcar(ctx, agenda)
             if obrigar:

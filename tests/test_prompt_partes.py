@@ -317,3 +317,10 @@ def test_data_entre_parenteses_e_corrigida_sem_reescrever():
     import datetime as dt
     txt, probs = CL.revisar_resposta("Não tem horário na quinta (26/11). Na segunda, 30/11, ele tem 14h. Pode ser?", dt.date(2026, 11, 23))
     assert "quinta 26/11." in txt and not any("parênteses" in x for x in probs)
+
+
+def test_nao_conta_que_a_agenda_esta_cheia():
+    for r in ("Nesta quinta, 26/11, a agenda está cheia. Tenho segunda às 14h.", "Quinta está tudo ocupado.", "O Dr. Fabio está com a agenda lotada."):
+        assert "nesse dia não tem horário" in CL.contou_o_motivo(r)
+    for r in ("Nesse dia não tem horário. Tenho segunda 30/11 às 14h.", "Dia 25 é feriado. Tenho dia 26 às 9h.", "O Dr. Fabio não atende na quarta."):
+        assert not CL.contou_o_motivo(r)
