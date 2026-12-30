@@ -1959,6 +1959,40 @@ def apagar_historico(telefone: str, admin: str = Depends(verificar_admin)):
 # PAINEL ADMIN — ASSINATURAS
 # ============================================================
 
+def _assinaturas_das_clinicas() -> str:
+    """Clinicas que ja pagaram ou assinaram, da mais recente para a mais antiga."""
+    import clinicas as CL
+
+    def dia(iso):
+        try:
+            return datetime.fromisoformat(iso).strftime("%d/%m/%Y")
+        except (TypeError, ValueError):
+            return ""
+    itens = []
+    for c in CL.listar_clinicas():
+        pags = [p for p in c.get("pagamentos") or [] if not str(p.get("id", "")).startswith("simulado")]
+        a = c.get("assinatura") or {}
+        if not pags and not a and not c.get("pago_ate"):
+            continue
+        ult = max(pags, key=lambda p: p.get("em") or "", default={})
+        st = CL.situacao(c)
+        badge = {"ativa": "badge-ativo", "pendente": "badge-pendente"}.get(st, "badge-inativo")
+        info = [f"Último pagamento: {dia(ult.get('em'))}" if ult else "",
+                "Renova sozinha no cartão" if a.get("status_mp") == "authorized" else
+                (f"Ativa até {dia(c['pago_ate'])}" if st == "ativa" and dia(c.get("pago_ate")) else "")]
+        itens.append((ult.get("em") or a.get("iniciada_em") or "", f"""
+        <div class="aluno-row">
+            <div>
+                <div><strong>{esc(c.get("nome") or c["slug"])}</strong> <span class="badge {badge}">{esc(CL.rotulo_situacao(c))}</span></div>
+                <div class="aluno-info">{esc(" | ".join(x for x in info if x) or "Sem pagamento registrado")}</div>
+            </div>
+            <a href="/admin/clinicas/{esc(c["slug"])}" class="btn">Ver clínica</a>
+        </div>"""))
+    linhas = "".join(h for _, h in sorted(itens, key=lambda x: x[0], reverse=True))
+    return (f'<div class="card"><h2>Clínicas ({len(itens)})</h2>'
+            + (linhas or "<p style='color:#888;padding:20px 0'>Nenhuma clínica pagou ainda.</p>") + "</div>")
+
+
 @app.get("/admin/assinaturas", response_class=HTMLResponse)
 def painel_assinaturas(admin: str = Depends(verificar_admin), msg: str = ""):
     assinaturas = listar_assinaturas()
@@ -2000,9 +2034,10 @@ def painel_assinaturas(admin: str = Depends(verificar_admin), msg: str = ""):
 
     conteudo = f"""
     {aviso}
+    {_assinaturas_das_clinicas()}
     <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
-            <h2>Assinaturas ({len(assinaturas)})</h2>
+            <h2>Sistema antigo, por telefone ({len(assinaturas)})</h2>
             <a href="/admin/assinaturas/nova" class="btn btn-primary">+ Ativar manualmente</a>
         </div>
         {rows}
