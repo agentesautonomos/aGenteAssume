@@ -3259,6 +3259,8 @@ async def webhook(request: Request):
             token = os.environ.get("EVOLUTION_WEBHOOK_TOKEN", "")
             if token and not secrets.compare_digest(request.query_params.get("token", ""), token):
                 return {"status": "ignorado"}
+            if WA.de_outra_instancia(dados):
+                return {"status": "outra_instancia"}
             WA.registrar_webhook_evolution(dados)
             # so baixa audio/arquivo se for este provedor que responde
             dados = await WA.evolution_para_zapi(dados, com_midia=(WA.provedor() == "evolution"))

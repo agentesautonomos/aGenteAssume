@@ -177,6 +177,14 @@ def eh_evolution(dados: dict) -> bool:
     return isinstance(dados, dict) and "event" in dados and "type" not in dados
 
 
+def de_outra_instancia(dados: dict) -> bool:
+    """O servidor da Evolution manda para o webhook de vendas os avisos de TODAS as instancias, inclusive os das
+    clinicas. Aviso de outro numero nao e nosso: responder faria a AGA conversar com os contatos do dentista."""
+    inst = str(dados.get("instance") or "")
+    nossa = _evo_conf()[2]
+    return bool(inst and nossa) and inst != nossa
+
+
 def _evento_nome(dados: dict) -> str:
     return str(dados.get("event", "")).lower().replace("_", ".")
 
