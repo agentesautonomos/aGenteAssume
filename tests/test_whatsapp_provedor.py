@@ -376,3 +376,15 @@ def test_paginas_de_outros_projetos_sairam(principal):
     for p in ("/consulta", "/consulta/checkout", "/consulta/obrigado", "/pagamento", "/pagamento/obrigado"):
         assert c.get(p).status_code == 404, p
     assert c.post("/webhook/mercadopago", json={"type": "outro", "data": {"id": "1"}}).json() == {"status": "ignorado"}
+
+
+def test_mensagem_de_uma_clinica_nao_vira_conversa_de_vendas(m, monkeypatch):
+    """O servidor da Evolution manda para /webhook os avisos de todas as instancias."""
+    monkeypatch.setenv("WHATSAPP_PROVEDOR", "evolution")
+    c = TestClient(m.app)
+    de_clinica = {**_evo_msg({"conversation": "Oi, Chico!"}), "instance": "aga-dentistica"}
+    assert c.post("/webhook", json=de_clinica).json()["status"] == "outra_instancia"
+    c.post("/webhook", json={"event": "connection.update", "instance": "aga-dentistica", "data": {"state": "close"}})
+    assert m.agendados == [] and not m.WA.estado_atual("evolution")
+    assert c.post("/webhook", json=_evo_msg({"conversation": "Oi"})).json()["status"] == "ok"
+    assert len(m.agendados) == 1
